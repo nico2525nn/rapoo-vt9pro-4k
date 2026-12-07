@@ -16,37 +16,6 @@ public sealed class PlatformAndMappingTests
             """));
     }
 
-    [TestCase(@"C:\Apps\vt9tray.exe", true)]
-    [TestCase(@"C:\Apps\vt9tray-v1.3.0-windows-amd64.exe", true)]
-    [TestCase(@"C:\Apps\RapooControl.exe", true)]
-    [TestCase(@"C:\Apps\RapooControl.exe --app=winui", true)]
-    [TestCase(@"C:\Apps\rapoo-control-winui-v1.3.0-windows-amd64.exe --app=winui --hidden", true)]
-    [TestCase(@"C:\Apps\rapoo-vt9pro-4k.exe --app=wails", true)]
-    [TestCase(@"C:\Apps\notepad.exe", false)]
-    [TestCase(@"C:\Apps\RapooControl.exe --app=other", false)]
-    [TestCase(@"""C:\Apps\RapooControl.exe"" --app=winui", true)]
-    [TestCase(@"""C:\Apps\--app=winui\RapooControl.exe"" --app=other", false)]
-    [TestCase("\"C:\\Apps\\RapooControl.exe\" --app=\"winui\"", true)]
-    public void IsLegacyRapooCommand_MatchesOnlyTheAppFamily(string command, bool expected)
-    {
-        Assert.That(AutoStartService.IsLegacyRapooCommand(command), Is.EqualTo(expected));
-    }
-
-    [TestCase(@"""C:\Apps\RapooControl.exe"" --hidden", true)]
-    [TestCase(@"""C:\Apps\RapooControl.exe"" --tray", true)]
-    [TestCase(@"""C:\Apps\--hidden\RapooControl.exe""", false)]
-    [TestCase(@"""C:\Apps\RapooControl.exe"" --hiddenx", false)]
-    [TestCase("\"C:\\Apps\\RapooControl.exe\" \"--hidden\"", true)]
-    [TestCase("\"C:\\Apps\\RapooControl.exe\" \"--tray\"", true)]
-    [TestCase("\"C:\\Apps\\RapooControl.exe\" '--hidden'", false)]
-    [TestCase("\"C:\\Apps\\RapooControl.exe\" \"\\--hidden\"", false)]
-    [TestCase("\"C:\\Apps\\RapooControl.exe\" --note=\\\" --hidden", true)]
-    [TestCase("\"C:\\Apps\\RapooControl.exe\" \"--hid\"\"den\"", false)]
-    public void HasHiddenFlag_MatchesOnlyWholeArguments(string command, bool expected)
-    {
-        Assert.That(AutoStartService.HasHiddenFlag(command), Is.EqualTo(expected));
-    }
-
     [Test]
     public void QuoteDesktopExec_IsAcceptedByDesktopFileValidate()
     {

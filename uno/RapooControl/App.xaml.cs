@@ -24,11 +24,6 @@ public partial class App : Application
         InitializeComponent();
         var smoke = Environment.GetEnvironmentVariable("RAPOO_SMOKE") == "1";
         LocalizationService.Instance.Initialize();
-        if (!smoke)
-        {
-            AutoStartService.MigrateLegacy();
-            DesktopPreferences.Current.MigrateLegacy();
-        }
         DesktopPreferences.Current.Load();
         if (smoke)
         {
