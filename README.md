@@ -1,152 +1,43 @@
 # Rapoo VT9 Pro 4K
 
-A cross-platform Rapoo VT9 Pro 4K controller for Windows and Linux, built with
-Uno Platform and WinUI. One process: the UI and the HID device layer
-(`uno/RapooControl/Device`) are both C#.
+Battery, DPI, polling rate, sensor, button, and profile control for the Rapoo
+VT9 Pro 4K on Windows and Linux. One C# (Uno Platform) app; no vendor software.
+
+<img src="docs/images/winui-overview.png" width="560" alt="Overview">
 
 ## Download
 
-[Releases](https://github.com/nico2525nn/rapoo-vt9pro-4k/releases)
+[Releases](https://github.com/nico2525nn/rapoo-vt9pro-4k/releases) — extract and run `RapooControl(.exe)`.
 
-Each platform has two bundles. **portable** is self-contained and the best
-choice for a fresh machine. **slim** is the smallest download and needs the
-runtimes listed below. Sizes are listed on each release page.
+| Bundle | Requires |
+|:--|:--|
+| Windows portable | nothing |
+| Windows slim | [.NET 10 Desktop Runtime](https://dotnet.microsoft.com/download/dotnet/10.0), [Windows App Runtime 2.5.1+](https://aka.ms/windowsappsdk/2.5/2.5.1/windowsappruntimeinstall-x64.exe) |
+| Linux portable | X11, OpenGL |
+| Linux slim | [.NET 10 Runtime](https://dotnet.microsoft.com/download/dotnet/10.0) (set `DOTNET_ROOT` if it is not in `/usr/share/dotnet`) |
 
-| Bundle | Download | Requires |
-|:--|:--|:--|
-| Windows slim | `rapoo-control-uno-v<version>-windows-amd64-slim.7z` / `.zip` | .NET 10 Desktop Runtime, Windows App Runtime 2.x (2.5.1 or later, x64) |
-| Windows portable | `...-windows-amd64-portable.7z` / `.zip` | nothing |
-| Linux slim | `...-linux-amd64-slim.tar.xz` / `.tar.gz` | .NET 10 Runtime |
-| Linux portable | `...-linux-amd64-portable.tar.xz` / `.tar.gz` | nothing (X11 + OpenGL) |
+## Notes
 
-- A `.7z` needs [7-Zip](https://www.7-zip.org/); the `.zip` opens with Windows
-  Explorer. On Linux, `tar.xz` is smaller and `tar.gz` is more widely supported.
-- Extract the whole Windows archive into a folder and run `RapooControl.exe`
-  there; the executable needs its neighbouring DLLs and assets.
-- `.NET 10 Desktop Runtime`:
-  <https://dotnet.microsoft.com/download/dotnet/10.0>
-- `Windows App Runtime 2.x` (x64, 2.5.1 or later):
-  <https://aka.ms/windowsappsdk/2.5/2.5.1/windowsappruntimeinstall-x64.exe>
-  The app uses the Windows App SDK 2.x runtime with a 2.5.1 minimum. The
-  2.5.1 installer linked above is the smallest known-good runtime; newer 2.x
-  runtimes also work. The installer is about 120 MB.
-- `checksums.txt` — SHA256 checksums for every asset.
-
-Releases up to v1.6.1 shipped a Go sidecar next to the app; v1.3.0 and older
-are the WinUI/Wails apps. All of them stay available on the releases page.
-
-## Screenshots
-
-| Windows | Linux |
-|:---:|:---:|
-| <img src="docs/images/winui-overview.png" width="560" alt="Windows overview"> | <img src="docs/images/uno-linux-overview.png" width="560" alt="Linux DPI and polling"> |
-| Overview (Japanese) | Overview (Japanese) |
-
-| Battery icon | Notification-area menu |
-|:---:|:---:|
-| <img src="docs/images/tray-icon.png" width="280" alt="Battery percentage tray icon"> | <img src="docs/images/tray-menu.png" width="260" alt="Notification-area menu"> |
-| Transparent 7-segment icon with a level bar | Right-click modes, startup, and quit |
-
-## Usage
-
-### Windows
-
-- **Portable (recommended for a fresh machine):** extract the archive and run
-  `RapooControl.exe`. No runtime installation is needed.
-- **Slim:** install the [.NET 10 Desktop
-  Runtime](https://dotnet.microsoft.com/download/dotnet/10.0) and the [Windows
-  App Runtime 2.x (x64, 2.5.1 or
-  later)](https://aka.ms/windowsappsdk/2.5/2.5.1/windowsappruntimeinstall-x64.exe),
-  then extract the archive and run `RapooControl.exe`. The 2.5.1 installer is
-  the smallest known-good runtime; newer 2.x runtimes also work.
-
-- DPI, polling rate, lift-off distance, Motion Sync, debounce, 10 buttons,
-  profiles, 0-TX (gaming lock), and demo mode.
-- The notification area shows the live battery percentage. Right-click for
-  modes, demo, startup, and quit.
-- Closing the window exits by default. Enable close-to-tray in Settings to
-  keep it running in the notification area.
-- "Start in the notification area" launches hidden when Windows signs in.
-- Exit the official Rapoo software before using this app; two programs
-  sending commands to the mouse at once corrupt each other's replies.
-
-### Linux
-
-- **Portable (recommended for a fresh machine):** extract the archive and run
-  `./RapooControl`. The bundle is self-contained and only needs X11, OpenGL,
-  and fontconfig from the system.
-- **Slim:** install the [.NET 10
-  Runtime](https://dotnet.microsoft.com/download/dotnet/10.0), extract the
-  archive, and run `./RapooControl`. If the runtime is not in
-  `/usr/share/dotnet`, point the app at it:
-
-  ```bash
-  DOTNET_ROOT="$HOME/.dotnet" ./RapooControl
-  ```
-
-- The app uses XDG autostart when enabled in Settings.
-- A Linux tray is not implemented yet; close-to-tray and start-hidden are
-  Windows-only.
-- For `/dev/hidraw` access, apply the udev rule shown in Settings (also below):
+- The notification area shows the battery percentage (Windows). Close-to-tray,
+  start-hidden, and sign-in start are in Settings.
+- 0-TX mode sends nothing to the mouse; turn it off to change settings.
+- Quit the official Rapoo software first; two programs cannot share the mouse.
+- Firmware updates launch the official updater you select; this app never flashes firmware.
+- Linux needs access to `/dev/hidraw`:
 
   ```udev
   SUBSYSTEM=="hidraw", ATTRS{idVendor}=="24ae", MODE="0660", TAG+="uaccess"
   ```
 
-## Language
-
-The app follows the system language on a fresh profile; Japanese and English
-are available in Settings. To seed the first launch:
-
-```bash
-RAPOO_LANG=ja ./RapooControl
-```
-
-The selected language is saved and takes precedence later.
-
-## UI
-
-- Windows: Uno Platform / WinAppSDK head, using the existing WinUI layout.
-- Linux: Uno Platform / Skia desktop head, same pages and controls.
-- The device layer lives in `uno/RapooControl/Device`: one thread owns the
-  mouse, every write names the snapshot generation it was prepared against,
-  and the result is read back before it is reported as applied.
-- Releases up to v1.6.1 shipped a Go sidecar and older WinUI/Wails apps; see
-  their tags.
+- Language: Settings, or `RAPOO_LANG=ja` on first launch.
 
 ## Build
 
 ```bash
-export PATH="$HOME/.dotnet:$PATH"
-export DOTNET_ROOT="$HOME/.dotnet"
+dotnet test uno/RapooControl.Tests
 dotnet build uno/RapooControl/RapooControl.csproj -f net10.0-desktop
-dotnet build uno/RapooControl/RapooControl.csproj -f net10.0-windows10.0.26100   # on Windows
-dotnet test uno/RapooControl.Tests   # protocol, device service (simulated mouse), presets, DPI page
-
 ./uno/package-linux.sh                                              # Linux bundles
-powershell -ExecutionPolicy Bypass -File uno/package-windows.ps1   # Windows bundles, on Windows
-./uno/smoke-linux.sh dist/linux-portable/RapooControl               # Xvfb smoke
+powershell -ExecutionPolicy Bypass -File uno/package-windows.ps1   # Windows bundles (on Windows)
 ```
 
-Analyzers run at `latest-recommended` with warnings as errors, a cyclomatic
-complexity limit of 15 per method (`uno/CodeMetricsConfig.txt`), and
-exhaustive switch expressions. The Linux portable bundle is trimmed; presets use
-source-generated `System.Text.Json` metadata.
-
-## Troubleshooting
-
-- Not detected: check the 4K receiver or the USB-C cable.
-- Cannot change settings: disable 0-TX (gaming lock).
-- Linux permission error: apply the udev rule above, then reconnect the device.
-- Firmware update: the app launches the official Rapoo software you select and
-  never downloads or flashes firmware. A signed updater must carry a Rapoo
-  certificate; an unsigned file requires an explicit confirmation. While the
-  updater (and its FirmwareExe child) runs, the app keeps no HID handle open.
-
-## Protocol
-
-[docs/PROTOCOL.md](docs/PROTOCOL.md)
-
-## License
-
-MIT
+[Architecture](docs/ARCHITECTURE.md) · [Protocol](docs/PROTOCOL.md) · MIT
