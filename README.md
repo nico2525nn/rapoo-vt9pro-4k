@@ -1,8 +1,8 @@
 # Rapoo VT9 Pro 4K
 
 A cross-platform Rapoo VT9 Pro 4K controller for Windows and Linux, built with
-Uno Platform and WinUI. The UI is the existing WinUI layout; the Go sidecar
-remains the only process that touches HID.
+Uno Platform and WinUI. One process: the UI and the HID device layer
+(`uno/RapooControl/Device`) are both C#.
 
 ## Download
 
@@ -24,7 +24,7 @@ v1.4.0 Linux tarball.
 - A `.7z` needs [7-Zip](https://www.7-zip.org/); the `.zip` opens with Windows
   Explorer. On Linux, `tar.xz` is smaller and `tar.gz` is more widely supported.
 - Extract the whole Windows archive into a folder and run `RapooControl.exe`
-  there; the executable needs its neighbouring DLLs, assets, and sidecar.
+  there; the executable needs its neighbouring DLLs and assets.
 - `.NET 10 Desktop Runtime`:
   <https://dotnet.microsoft.com/download/dotnet/10.0>
 - `Windows App Runtime 2.x` (x64, 2.5.1 or later):
@@ -62,8 +62,6 @@ WinUI/Wails releases are unchanged.
   then extract the archive and run `RapooControl.exe`. The 2.5.1 installer is
   the smallest known-good runtime; newer 2.x runtimes also work.
 
-The Go sidecar is included next to the app.
-
 - DPI, polling rate, lift-off distance, Motion Sync, debounce, 10 buttons,
   profiles, 0-TX (gaming lock), and demo mode.
 - The notification area shows the live battery percentage. Right-click for
@@ -71,9 +69,8 @@ The Go sidecar is included next to the app.
 - Closing the window exits by default. Enable close-to-tray in Settings to
   keep it running in the notification area.
 - "Start in the notification area" launches hidden when Windows signs in.
-- The old WinUI and Wails apps use separate startup entries and instance
-  locks. Exit them before running this release; only one process can own the
-  HID command handle.
+- Exit the official Rapoo software before using this app; two programs
+  sending commands to the mouse at once corrupt each other's replies.
 
 ### Linux
 
@@ -107,51 +104,36 @@ are available in Settings. To seed the first launch:
 RAPOO_LANG=ja ./RapooControl
 ```
 
-The selected language is saved and takes precedence later. `RAPOO_LANG` is
-also passed to the sidecar.
+The selected language is saved and takes precedence later.
 
 ## UI
 
 - Windows: Uno Platform / WinAppSDK head, using the existing WinUI layout.
 - Linux: Uno Platform / Skia desktop head, same pages and controls.
-- The Go sidecar lives in `cmd/rapoo-bridge` and is shared by both heads.
-- `winui/` and the Wails frontend are legacy reference implementations.
+- The device layer lives in `uno/RapooControl/Device`: one thread owns the
+  mouse, every write names the snapshot generation it was prepared against,
+  and the result is read back before it is reported as applied.
+- Releases up to v1.6.1 shipped a Go sidecar and older WinUI/Wails apps; see
+  their tags.
 
 ## Build
 
 ```bash
-# Go backend and both sidecars
-go test ./...
-./uno/build-sidecars.sh
-
-# Windows / Linux heads
 export PATH="$HOME/.dotnet:$PATH"
 export DOTNET_ROOT="$HOME/.dotnet"
-dotnet build uno/RapooControl/RapooControl.csproj -f net10.0-desktop -c Debug
-dotnet build uno/RapooControl/RapooControl.csproj -f net10.0-windows10.0.26100 -c Debug
+dotnet build uno/RapooControl/RapooControl.csproj -f net10.0-desktop
+dotnet build uno/RapooControl/RapooControl.csproj -f net10.0-windows10.0.26100   # on Windows
+dotnet test uno/RapooControl.Tests   # protocol, device service (simulated mouse), presets, DPI page
 
-# Tests (DPI, bridge faults/restart, state ordering, autostart, migration)
-dotnet test uno/RapooControl.Tests/RapooControl.Tests.csproj
-
-# Linux release bundles (slim + portable, tar.xz + tar.gz)
-./uno/package-linux.sh
-
-# Windows release bundles (run on Windows after build-sidecars.sh;
-# pass the release commit from the Linux checkout)
-powershell -ExecutionPolicy Bypass -File uno/package-windows.ps1 -ExpectedSidecarRevision <sha>
+./uno/package-linux.sh                                              # Linux bundles
+powershell -ExecutionPolicy Bypass -File uno/package-windows.ps1   # Windows bundles, on Windows
+./uno/smoke-linux.sh dist/linux-portable/RapooControl               # Xvfb smoke
 ```
 
-The Linux smoke check runs a published bundle under Xvfb:
-
-```bash
-./uno/smoke-linux.sh dist/linux-portable/RapooControl
-```
-
-The Linux portable bundle is published with `PublishTrimmed=true`. The bridge
-protocol uses source-generated `System.Text.Json` metadata, so trimming is safe
-for the Skia head; the WinUI head is published untrimmed. The Windows publish
-profiles also remove the unused Windows ML stack (ONNX Runtime and DirectML),
-ReadyToRun images, and PDBs.
+Analyzers run at `latest-recommended` with warnings as errors, a cyclomatic
+complexity limit of 15 per method (`uno/CodeMetricsConfig.txt`), and
+exhaustive switch expressions. The Linux portable bundle is trimmed; presets use
+source-generated `System.Text.Json` metadata.
 
 ## Troubleshooting
 
@@ -160,8 +142,8 @@ ReadyToRun images, and PDBs.
 - Linux permission error: apply the udev rule above, then reconnect the device.
 - Firmware update: the app launches the official Rapoo software you select and
   never downloads or flashes firmware. A signed updater must carry a Rapoo
-  certificate; an unsigned file requires an explicit confirmation. The sidecar
-  also checks the absolute path and file name.
+  certificate; an unsigned file requires an explicit confirmation. While the
+  updater (and its FirmwareExe child) runs, the app keeps no HID handle open.
 
 ## Protocol
 

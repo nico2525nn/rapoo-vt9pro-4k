@@ -1,5 +1,28 @@
 # Changelog
 
+## v1.7.0 — unreleased
+
+### Changed
+
+- One process. The Go sidecar is gone: HID and the vendor protocol now live in
+  `uno/RapooControl/Device` (C#). No JSON-over-stdio bridge, session or
+  restart bookkeeping, or sidecar packaging checks remain.
+- Removed the legacy WinUI, Wails, Go tray, and `vt9ctl` sources (their
+  releases stay available under their tags) and the one-time migrations from
+  them.
+- Faster device I/O with the same dongle pacing: a settings read takes 7
+  round trips instead of 11 (750 → 476 ms), a settings write 7 instead of
+  14–15 (≈950 → 476 ms), and applying a profile 13 instead of 21
+  (1.4 → 0.9 s). Settings are read as one image, the firmware version once
+  per connection, and a write re-reads only what it touched.
+- Errors are one `DeviceError` union and are translated in the UI; the
+  connection is `Searching | Updating | Connected`.
+- The official updater is launched directly; while it or FirmwareExe runs, no
+  HID handle is open.
+- Analyzers run as errors (`latest-recommended`, cyclomatic complexity ≤ 15,
+  exhaustive switch expressions).
+- Code size: about 33k lines → 7k lines.
+
 ## v1.6.1 — 2026-11-25
 
 ### Fixed
