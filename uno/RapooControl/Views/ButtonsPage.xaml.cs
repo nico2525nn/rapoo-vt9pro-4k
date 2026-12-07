@@ -93,7 +93,7 @@ public sealed partial class ButtonsPage : Page, IConfigPageActions
         : Task.CompletedTask;
 
     public Task ApplyAsync() => CanApply && _saved is { } saved
-        ? Feedback.RunAsync(async () => Show(await ViewModel.Device.ApplyAsync(saved.Generation, new Changes(Buttons: [.. Assignments.Select(a => new ButtonMapping(a.Slot, a.Action))]))), PageFeedback.Applied)
+        ? Feedback.RunAsync(async () => Show(await ViewModel.Device.ApplyAsync(saved.Generation, new Changes(Buttons: Assignments.Select(a => new ButtonMapping(a.Slot, a.Action)).ToArray()))), PageFeedback.Applied)
         : Task.CompletedTask;
 
     private void Show(Snapshot snapshot)

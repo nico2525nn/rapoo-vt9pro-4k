@@ -150,7 +150,7 @@ public partial class App : Application
     private static void ShowStartupError(string message)
     {
 #if WINDOWS
-        MessageBoxW(IntPtr.Zero, message, "Rapoo Control", 0x00000010);
+        _ = MessageBoxW(IntPtr.Zero, message, "Rapoo Control", 0x00000010);
 #else
         Console.Error.WriteLine(message);
 #endif

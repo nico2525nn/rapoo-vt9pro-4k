@@ -73,7 +73,7 @@ public sealed class PresetStore(string directory)
     public Preset Get(string id) => Load().FirstOrDefault(p => p.Id == id)
         ?? throw new DeviceException(DeviceError.Invalid, "preset not found");
 
-    public void Save(Preset preset) => Store([.. Load().Where(p => p.Id != preset.Id), preset]);
+    public void Save(Preset preset) => Store(Load().Where(p => p.Id != preset.Id).Append(preset).ToArray());
 
     public void Delete(string id) => Store(Load().Where(p => p.Id != id).ToArray());
 

@@ -128,124 +128,56 @@ internal static class TrayIconRenderer
         };
     }
 
+    /// <summary>Glyph metrics per tray size, tuned by hand for the small sizes: height, "1" width, digit width, stroke, gap.</summary>
+    private static (int Height, int One, int Digit, int Stroke, int Gap) Metrics(int canvas, bool three)
+    {
+        var scale = canvas / 16;
+        return (canvas, three) switch
+        {
+            (<= 17, true) => (10, 2, 4, 1, 1),
+            (<= 17, false) => (10, 3, 6, 2, 1),
+            (<= 21, true) => (12, 2, 5, 2, 1),
+            (<= 21, false) => (12, 3, 7, 2, 2),
+            (<= 26, true) => (15, 3, 6, 2, 1),
+            (<= 26, false) => (15, 4, 9, 3, 2),
+            (_, true) => (10 * scale, 2 * scale, (4 * scale) + 1, Math.Max(2, scale), Math.Max(1, scale)),
+            _ => (10 * scale, 3 * scale, 6 * scale, 2 * scale, Math.Max(2, scale)),
+        };
+    }
+
     private static void DrawOutlinedDigits(Bitmap bitmap, int canvas, int availableHeight, string text, Color foreground)
     {
+        var m = Metrics(canvas, text.Length >= 3);
+        var height = Math.Min(m.Height, availableHeight - (2 * Math.Max(1, canvas > 26 ? canvas / 16 : 1)));
+        int Width(char c) => c == '1' ? m.One : m.Digit;
+        var x = (canvas - text.Sum(Width) - (m.Gap * (text.Length - 1))) / 2;
+        var y = Math.Max(1, (availableHeight - height) / 2);
+
         var mask = new bool[canvas * canvas];
-        var isThree = text.Length >= 3;
-        int digitWidth;
-        int digitHeight;
-        int oneWidth;
-        int stroke;
-        int gap;
-
-        switch (canvas)
-        {
-            case <= 17:
-                digitHeight = 10;
-                if (isThree)
-                {
-                    (oneWidth, digitWidth, stroke, gap) = (2, 4, 1, 1);
-                }
-                else
-                {
-                    (oneWidth, digitWidth, stroke, gap) = (3, 6, 2, 1);
-                }
-                break;
-            case <= 21:
-                digitHeight = 12;
-                if (isThree)
-                {
-                    (oneWidth, digitWidth, stroke, gap) = (2, 5, 2, 1);
-                }
-                else
-                {
-                    (oneWidth, digitWidth, stroke, gap) = (3, 7, 2, 2);
-                }
-                break;
-            case <= 26:
-                digitHeight = 15;
-                if (isThree)
-                {
-                    (oneWidth, digitWidth, stroke, gap) = (3, 6, 2, 1);
-                }
-                else
-                {
-                    (oneWidth, digitWidth, stroke, gap) = (4, 9, 3, 2);
-                }
-                break;
-            default:
-                var scale = canvas / 16;
-                digitHeight = Math.Min(availableHeight - (2 * scale), 10 * scale);
-                if (isThree)
-                {
-                    oneWidth = 2 * scale;
-                    digitWidth = (4 * scale) + 1;
-                    stroke = Math.Max(2, scale);
-                    gap = Math.Max(1, scale);
-                }
-                else
-                {
-                    oneWidth = 3 * scale;
-                    digitWidth = 6 * scale;
-                    stroke = 2 * scale;
-                    gap = Math.Max(2, scale);
-                }
-                break;
-        }
-
-        if (digitHeight > availableHeight - 2)
-        {
-            digitHeight = availableHeight - 2;
-        }
-
-        var totalWidth = 0;
-        for (var i = 0; i < text.Length; i++)
-        {
-            if (i > 0)
-            {
-                totalWidth += gap;
-            }
-            totalWidth += text[i] == '1' ? oneWidth : digitWidth;
-        }
-
-        var startX = (canvas - totalWidth) / 2;
-        var startY = (availableHeight - digitHeight) / 2;
-        if (startY < 1)
-        {
-            startY = 1;
-        }
-
-        var currentX = startX;
         foreach (var character in text)
         {
-            var width = character == '1' ? oneWidth : digitWidth;
-            RasterizeGlyph(mask, canvas, currentX, startY, width, digitHeight, stroke, character);
-            currentX += width + gap;
-        }
-
-        var outlineRadius = canvas >= 32 ? 2 : 1;
-        for (var y = 0; y < canvas; y++)
-        {
-            for (var x = 0; x < canvas; x++)
+            foreach (var (bx, by, bw, bh) in Glyph(character, x, y, Width(character), height, m.Stroke))
             {
-                if (mask[(y * canvas) + x])
+                for (var yy = Math.Max(0, by); yy < Math.Min(canvas, by + bh); yy++)
                 {
-                    continue;
-                }
-                if (HasNeighbor(mask, canvas, x, y, outlineRadius))
-                {
-                    bitmap.SetPixel(x, y, Outline);
+                    Array.Fill(mask, true, (yy * canvas) + Math.Max(0, bx), Math.Max(0, Math.Min(canvas, bx + bw) - Math.Max(0, bx)));
                 }
             }
+            x += Width(character) + m.Gap;
         }
 
-        for (var y = 0; y < canvas; y++)
+        var radius = canvas >= 32 ? 2 : 1;
+        for (var py = 0; py < canvas; py++)
         {
-            for (var x = 0; x < canvas; x++)
+            for (var px = 0; px < canvas; px++)
             {
-                if (mask[(y * canvas) + x])
+                if (mask[(py * canvas) + px])
                 {
-                    bitmap.SetPixel(x, y, foreground);
+                    bitmap.SetPixel(px, py, foreground);
+                }
+                else if (HasNeighbor(mask, canvas, px, py, radius))
+                {
+                    bitmap.SetPixel(px, py, Outline);
                 }
             }
         }
@@ -253,24 +185,10 @@ internal static class TrayIconRenderer
 
     private static bool HasNeighbor(bool[] mask, int stride, int centerX, int centerY, int radius)
     {
-        for (var dy = -radius; dy <= radius; dy++)
+        for (var y = Math.Max(0, centerY - radius); y <= Math.Min(stride - 1, centerY + radius); y++)
         {
-            var y = centerY + dy;
-            if (y < 0 || y >= stride)
+            for (var x = Math.Max(0, centerX - radius); x <= Math.Min(stride - 1, centerX + radius); x++)
             {
-                continue;
-            }
-            for (var dx = -radius; dx <= radius; dx++)
-            {
-                if (dx == 0 && dy == 0)
-                {
-                    continue;
-                }
-                var x = centerX + dx;
-                if (x < 0 || x >= stride)
-                {
-                    continue;
-                }
                 if (mask[(y * stride) + x])
                 {
                     return true;
@@ -280,100 +198,45 @@ internal static class TrayIconRenderer
         return false;
     }
 
-    private static void RasterizeGlyph(bool[] mask, int stride, int x0, int y0, int width, int height, int stroke, char character)
+    /// <summary>Seven-segment boxes; "1" is a narrow stem with a flag, "-" the middle bar.</summary>
+    private static IEnumerable<(int X, int Y, int W, int H)> Glyph(char character, int x0, int y0, int width, int height, int stroke)
     {
-        void Set(int x, int y)
-        {
-            if (x >= 0 && x < stride && y >= 0 && y < stride)
-            {
-                mask[(y * stride) + x] = true;
-            }
-        }
-
-        void Box(int x, int y, int boxWidth, int boxHeight)
-        {
-            for (var yy = y; yy < y + boxHeight; yy++)
-            {
-                for (var xx = x; xx < x + boxWidth; xx++)
-                {
-                    Set(xx, yy);
-                }
-            }
-        }
-
-        if (character == '-')
-        {
-            var middleY = y0 + ((height - stroke) / 2);
-            Box(x0, middleY, width, stroke);
-            return;
-        }
-
         if (character == '1')
         {
-            var stemX = x0 + width - stroke;
-            if (stemX < x0)
-            {
-                stemX = x0;
-            }
-            Box(stemX, y0, Math.Min(stroke, width), height);
-            if (width > stroke)
-            {
-                Box(x0, y0 + Math.Min(1, height / 6), width - stroke, stroke);
-            }
-            return;
+            return width > stroke
+                ? new[] { (x0 + width - stroke, y0, stroke, height), (x0, y0 + Math.Min(1, height / 6), width - stroke, stroke) }
+                : new[] { (x0, y0, width, height) };
         }
-
-        var segments = character switch
-        {
-            '0' => SegA | SegB | SegC | SegD | SegE | SegF,
-            '2' => SegA | SegB | SegG | SegE | SegD,
-            '3' => SegA | SegB | SegG | SegC | SegD,
-            '4' => SegF | SegG | SegB | SegC,
-            '5' => SegA | SegF | SegG | SegC | SegD,
-            '6' => SegA | SegF | SegG | SegE | SegC | SegD,
-            '7' => SegA | SegB | SegC,
-            '8' => SegA | SegB | SegC | SegD | SegE | SegF | SegG,
-            '9' => SegA | SegF | SegB | SegG | SegC | SegD,
-            _ => 0,
-        };
-        if (segments == 0)
-        {
-            return;
-        }
-
         var middle = y0 + ((height - stroke) / 2);
-        var topHeight = middle - y0 + stroke;
-        var bottomHeight = (y0 + height) - middle;
-
-        if ((segments & SegA) != 0)
+        var top = middle - y0 + stroke;
+        var bottom = y0 + height - middle;
+        var right = x0 + width - stroke;
+        return Segments(character).Select(segment => segment switch
         {
-            Box(x0, y0, width, stroke);
-        }
-        if ((segments & SegG) != 0)
-        {
-            Box(x0, middle, width, stroke);
-        }
-        if ((segments & SegD) != 0)
-        {
-            Box(x0, y0 + height - stroke, width, stroke);
-        }
-        if ((segments & SegF) != 0)
-        {
-            Box(x0, y0, stroke, topHeight);
-        }
-        if ((segments & SegB) != 0)
-        {
-            Box(x0 + width - stroke, y0, stroke, topHeight);
-        }
-        if ((segments & SegE) != 0)
-        {
-            Box(x0, middle, stroke, bottomHeight);
-        }
-        if ((segments & SegC) != 0)
-        {
-            Box(x0 + width - stroke, middle, stroke, bottomHeight);
-        }
+            'A' => (x0, y0, width, stroke),
+            'G' => (x0, middle, width, stroke),
+            'D' => (x0, y0 + height - stroke, width, stroke),
+            'F' => (x0, y0, stroke, top),
+            'B' => (right, y0, stroke, top),
+            'E' => (x0, middle, stroke, bottom),
+            _ => (right, middle, stroke, bottom),
+        });
     }
+
+    private static string Segments(char character) => character switch
+    {
+        '0' => "ABCDEF",
+        '2' => "ABGED",
+        '3' => "ABGCD",
+        '4' => "FGBC",
+        '5' => "AFGCD",
+        '6' => "AFGECD",
+        '7' => "ABC",
+        '8' => "ABCDEFG",
+        '9' => "AFBGCD",
+        '-' => "G",
+        _ => string.Empty,
+    };
 
     private static void FillRectangle(Bitmap bitmap, int x, int y, int width, int height, Color color)
     {
@@ -387,14 +250,6 @@ internal static class TrayIconRenderer
             }
         }
     }
-
-    private const int SegA = 1 << 0;
-    private const int SegB = 1 << 1;
-    private const int SegC = 1 << 2;
-    private const int SegD = 1 << 3;
-    private const int SegE = 1 << 4;
-    private const int SegF = 1 << 5;
-    private const int SegG = 1 << 6;
 }
 
 #endif

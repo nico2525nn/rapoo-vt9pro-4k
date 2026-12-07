@@ -28,7 +28,7 @@ public sealed class VirtualMouse : IHidProvider
 
     public void Push(byte[] report) => _reports.Add(report);
 
-    public IReadOnlyList<HidInfo> Enumerate() => Present ? [CommandInfo, ReportInfo] : [];
+    public IReadOnlyList<HidInfo> Enumerate() => Present ? new[] { CommandInfo, ReportInfo } : Array.Empty<HidInfo>();
 
     public IHidDevice Open(HidInfo info, bool write) =>
         info == CommandInfo ? new CommandDevice(this) : new ReportDevice(this);

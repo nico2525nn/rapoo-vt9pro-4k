@@ -8,15 +8,23 @@ using RapooControl.ViewModels;
 
 namespace RapooControl.Views;
 
+/// <summary>List item for a preset; XAML type info needs plain read-only properties.</summary>
+public sealed class PresetRow(Preset preset)
+{
+    public Preset Preset { get; } = preset;
+    public string Name => Preset.Name;
+    public string Description => Preset.Description ?? string.Empty;
+}
+
 public sealed partial class ProfilesPage : Page, IConfigPageActions
 {
     private bool _loaded;
     private MainViewModel ViewModel => App.Instance.ViewModel;
     public PageFeedback Feedback { get; } = new();
-    public ObservableCollection<Preset> Presets { get; } = [];
+    public ObservableCollection<PresetRow> Presets { get; } = [];
 
     public bool CanReload => !Feedback.IsBusy;
-    public bool CanApply => CanReload && _loaded && ViewModel.CanConfigureDevice && ProfilesList.SelectedItem is Preset;
+    public bool CanApply => CanReload && _loaded && ViewModel.CanConfigureDevice && ProfilesList.SelectedItem is PresetRow;
     public event EventHandler? ActionsChanged;
 
     public ProfilesPage()
@@ -48,13 +56,13 @@ public sealed partial class ProfilesPage : Page, IConfigPageActions
 
     private async Task ReadProfilesAsync()
     {
-        var selectedId = (ProfilesList.SelectedItem as Preset)?.Id;
+        var selectedId = (ProfilesList.SelectedItem as PresetRow)?.Preset.Id;
         Presets.Clear();
         foreach (var preset in await ViewModel.Device.ListPresetsAsync())
         {
-            Presets.Add(preset);
+            Presets.Add(new PresetRow(preset));
         }
-        ProfilesList.SelectedItem = Presets.FirstOrDefault(preset => preset.Id == selectedId);
+        ProfilesList.SelectedItem = Presets.FirstOrDefault(row => row.Preset.Id == selectedId);
         _loaded = true;
     }
 
@@ -104,15 +112,15 @@ public sealed partial class ProfilesPage : Page, IConfigPageActions
 
         await Feedback.RunAsync(async () =>
         {
-            var preset = await ViewModel.Device.SavePresetAsync(name.Text.Trim(), description.Text.Trim());
-            Presets.Insert(0, preset);
-            ProfilesList.SelectedItem = preset;
+            var row = new PresetRow(await ViewModel.Device.SavePresetAsync(name.Text.Trim(), description.Text.Trim()));
+            Presets.Insert(0, row);
+            ProfilesList.SelectedItem = row;
         }, "プロファイルを保存しました。");
     }
 
     public Task ApplyAsync()
     {
-        if (!CanApply || ProfilesList.SelectedItem is not Preset preset)
+        if (!CanApply || ProfilesList.SelectedItem is not PresetRow { Preset: var preset })
         {
             return Task.CompletedTask;
         }
@@ -127,11 +135,12 @@ public sealed partial class ProfilesPage : Page, IConfigPageActions
 
     private async void Delete_Click(object sender, RoutedEventArgs e)
     {
-        if (ProfilesList.SelectedItem is not Preset preset)
+        if (ProfilesList.SelectedItem is not PresetRow row)
         {
             return;
         }
 
+        var preset = row.Preset;
         var dialog = new ContentDialog
         {
             XamlRoot = XamlRoot,
@@ -149,14 +158,14 @@ public sealed partial class ProfilesPage : Page, IConfigPageActions
         await Feedback.RunAsync(async () =>
         {
             await ViewModel.Device.DeletePresetAsync(preset.Id);
-            Presets.Remove(preset);
+            Presets.Remove(row);
         }, "プロファイルを削除しました。");
     }
 
     private void UpdateControls()
     {
         var idle = _loaded && !Feedback.IsBusy;
-        var selected = ProfilesList.SelectedItem is Preset;
+        var selected = ProfilesList.SelectedItem is PresetRow;
         SaveButton.IsEnabled = idle && ViewModel.CanConfigureDevice;
         DeleteButton.IsEnabled = idle && selected;
         ProfilesList.IsEnabled = idle;

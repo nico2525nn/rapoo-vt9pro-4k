@@ -511,13 +511,13 @@ public static class Protocol
         var keys = new List<(byte, string)>();
         for (var i = 0; i < 26; i++) { keys.Add(((byte)(0x04 + i), ((char)('A' + i)).ToString())); }
         for (var i = 0; i < 10; i++) { keys.Add(((byte)(0x1E + i), ((i + 1) % 10).ToString(CultureInfo.InvariantCulture))); }
-        keys.AddRange([(0x28, "Enter"), (0x29, "Esc"), (0x2A, "Backspace"), (0x2B, "Tab"), (0x2C, "Space"),
+        keys.AddRange(new (byte, string)[] { (0x28, "Enter"), (0x29, "Esc"), (0x2A, "Backspace"), (0x2B, "Tab"), (0x2C, "Space"),
             (0x2D, "-"), (0x2E, "="), (0x2F, "["), (0x30, "]"), (0x31, "\\"), (0x33, ";"), (0x34, "'"),
-            (0x35, "`"), (0x36, ","), (0x37, "."), (0x38, "/"), (0x39, "CapsLock")]);
+            (0x35, "`"), (0x36, ","), (0x37, "."), (0x38, "/"), (0x39, "CapsLock") });
         for (var i = 0; i < 12; i++) { keys.Add(((byte)(0x3A + i), $"F{i + 1}")); }
-        keys.AddRange([(0x46, "PrintScreen"), (0x47, "ScrollLock"), (0x48, "Pause"), (0x49, "Insert"), (0x4A, "Home"),
+        keys.AddRange(new (byte, string)[] { (0x46, "PrintScreen"), (0x47, "ScrollLock"), (0x48, "Pause"), (0x49, "Insert"), (0x4A, "Home"),
             (0x4B, "PageUp"), (0x4C, "Delete"), (0x4D, "End"), (0x4E, "PageDown"), (0x4F, "Right"), (0x50, "Left"),
-            (0x51, "Down"), (0x52, "Up"), (0x54, "Num /"), (0x55, "Num *"), (0x56, "Num -"), (0x57, "Num +"), (0x58, "Num Enter")]);
+            (0x51, "Down"), (0x52, "Up"), (0x54, "Num /"), (0x55, "Num *"), (0x56, "Num -"), (0x57, "Num +"), (0x58, "Num Enter") });
         for (var i = 0; i < 10; i++) { keys.Add(((byte)(0x59 + i), $"Num {(i + 1) % 10}")); }
         keys.Add((0x63, "Num ."));
         return keys.ToArray();

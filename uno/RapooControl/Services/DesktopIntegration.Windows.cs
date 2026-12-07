@@ -14,7 +14,7 @@ using WinRT.Interop;
 namespace RapooControl.Services;
 
 /// <summary>Windows notification-area, close-to-tray, and window integration.</summary>
-public sealed partial class DesktopIntegration
+public sealed partial class DesktopIntegration : IDisposable
 {
     public static DesktopIntegration Current { get; } = new();
 
@@ -192,6 +192,8 @@ public sealed partial class DesktopIntegration
         {
         }
     }
+
+    public void Dispose() => Shutdown();
 
     public void Shutdown()
     {
