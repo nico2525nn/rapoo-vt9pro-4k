@@ -4,7 +4,7 @@
 #   slim     - framework-dependent; requires the .NET 10 Runtime
 #   portable - self-contained and IL-trimmed; no runtime installation
 #
-# Both bundles contain the Go sidecar and are published as tar.xz and tar.gz.
+# Both bundles are published as tar.xz and tar.gz.
 set -euo pipefail
 
 cd "$(dirname "$0")/.."
@@ -25,19 +25,6 @@ PREFIX="rapoo-control-uno-v$VERSION-linux-amd64"
 command -v "$DOTNET" >/dev/null || { echo "package-linux: dotnet not found" >&2; exit 1; }
 command -v xz >/dev/null || { echo "package-linux: xz not found" >&2; exit 1; }
 
-./uno/build-sidecars.sh
-
-stamp_revision=$(sed -n 's/^revision=//p' build/bin/sidecar-vcs.txt)
-stamp_modified=$(sed -n 's/^modified=//p' build/bin/sidecar-vcs.txt)
-head_revision=$(git rev-parse HEAD 2>/dev/null || true)
-if [[ "$stamp_modified" != "0" ]]; then
-  echo "package-linux: the sidecar was built from a dirty tree" >&2
-  exit 1
-fi
-if [[ -n "$head_revision" && "$stamp_revision" != "$head_revision" ]]; then
-  echo "package-linux: sidecar revision $stamp_revision does not match HEAD $head_revision" >&2
-  exit 1
-fi
 if [[ -n "$(git status --porcelain 2>/dev/null)" ]]; then
   echo "package-linux: working tree is dirty; commit before packaging" >&2
   exit 1

@@ -2,6 +2,7 @@ using System.Runtime.InteropServices;
 using Microsoft.UI.Windowing;
 using Microsoft.UI.Xaml;
 using Windows.Graphics;
+using RapooControl.Device;
 using RapooControl.Services;
 using RapooControl.ViewModels;
 
@@ -10,8 +11,6 @@ namespace RapooControl;
 public partial class App : Application
 {
     public static App Instance => (App)Current;
-
-    public IRapooService RapooService { get; }
 
     public MainViewModel ViewModel { get; }
 
@@ -36,9 +35,9 @@ public partial class App : Application
             DesktopPreferences.Current.UseSmokeDefaults();
         }
 
-        var useMock = Environment.GetEnvironmentVariable("RAPOO_USE_MOCK") == "1";
-        RapooService = useMock ? new MockRapooService() : new RealRapooService();
-        ViewModel = new MainViewModel(RapooService);
+        ViewModel = new MainViewModel(new DeviceService(
+            AppPaths.ConfigDirectory,
+            demo: Environment.GetEnvironmentVariable("RAPOO_DEMO") == "1"));
 
         _startHidden = ShouldStartHidden();
         try
@@ -99,7 +98,6 @@ public partial class App : Application
         {
             MainWindow.Activate();
         }
-        InitializeService();
     }
 
     private void OnFirstWindowActivation(object sender, WindowActivatedEventArgs args)
@@ -146,60 +144,12 @@ public partial class App : Application
         DesktopIntegration.Current.ShowWindow();
     }
 
-    private async void InitializeService()
-    {
-        try
-        {
-            await ViewModel.InitializeAsync();
-        }
-        catch (Exception ex)
-        {
-            System.Diagnostics.Debug.WriteLine(ex);
-            ViewModel.SetError(LocalizationService.Instance.Format(
-                "サービスの初期化に失敗しました: {0}: {1}",
-                ex.GetType().Name,
-                LocalizationService.Instance.Error(ex.Message)));
-        }
-    }
-
     private void Shutdown()
     {
-        // Stop accepting launches before the sidecar is torn down, then
-        // release the instance lock only after the sidecar has stopped.
         SingleInstance.Current.BeginShutdown();
-        var stopped = StopService();
+        ViewModel.Device.Dispose();
         DesktopIntegration.Current.Shutdown();
-        if (stopped)
-        {
-            SingleInstance.Current.Dispose();
-        }
-        else
-        {
-            // Keep the ownership lock until the process exits; the forced stop
-            // in the bridge client should make this path extremely rare.
-            System.Diagnostics.Debug.WriteLine(
-                "service did not stop; retaining the instance lock until process exit");
-        }
-    }
-
-    private static bool StopService()
-    {
-        if (Current is not App app)
-        {
-            return true;
-        }
-
-        try
-        {
-            app.RapooService.DisposeAsync().AsTask().GetAwaiter().GetResult();
-            return true;
-        }
-        catch (Exception ex)
-        {
-            // Never delay process exit; keep a diagnostic trail.
-            System.Diagnostics.Debug.WriteLine($"service shutdown failed: {ex}");
-            return false;
-        }
+        SingleInstance.Current.Dispose();
     }
 
     private static void ShowStartupError(string message)

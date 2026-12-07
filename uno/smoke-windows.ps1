@@ -4,8 +4,8 @@
 #
 #   powershell -ExecutionPolicy Bypass -File uno\smoke-windows.ps1 -Package <dir>
 #
-# It checks the merged WinUI PRI, demo firmware in the Overview (UIA), the
-# sidecar parent, single instance, and clean shutdown.
+# It checks the merged WinUI PRI, demo firmware in the Overview (UIA), single
+# instance, and clean shutdown.
 
 param(
     [Parameter(Mandatory = $true)][string]$Package,
@@ -47,9 +47,8 @@ if ($selfContained) {
     Pass "framework-dependent build (WinUI resources come from the runtime)"
 }
 
-# Never kill an app, sidecar, or firmware-updater guard: the guard owns HID
-# leases for the official updater. Require a quiet machine instead.
-$busy = @(Get-Process RapooControl, rapoo-bridge, RapooGameDev, FirmwareExe -ErrorAction SilentlyContinue)
+# Never kill a running app or the official updater; require a quiet machine.
+$busy = @(Get-Process RapooControl, RapooGameDev, FirmwareExe -ErrorAction SilentlyContinue)
 if ($busy.Count -gt 0) {
     Fail "close these processes first: $(($busy | ForEach-Object { $_.ProcessName + ':' + $_.Id }) -join ', ')"
 }
@@ -58,7 +57,7 @@ $env:RAPOO_SMOKE = "1"
 $env:RAPOO_DEMO = "1"
 $env:RAPOO_DATA_DIR = $gateData
 $env:RAPOO_LANG = "ja"
-Remove-Item Env:RAPOO_BRIDGE_PATH, Env:RAPOO_USE_MOCK, Env:RAPOO_START_HIDDEN -ErrorAction SilentlyContinue
+Remove-Item Env:RAPOO_START_HIDDEN -ErrorAction SilentlyContinue
 
 $app = Start-Process -FilePath $exe -PassThru
 $hwnd = [IntPtr]::Zero
@@ -93,13 +92,6 @@ if (-not ($names -match '1\.25')) {
 }
 Pass "demo firmware and battery rendered"
 
-$bridges = @(Get-CimInstance Win32_Process -Filter "Name='rapoo-bridge.exe'")
-$children = @($bridges | Where-Object { $_.ParentProcessId -eq $app.Id })
-if ($children.Count -ne 1) {
-    Fail "expected one sidecar child of the app, found $($children.Count) (total bridges $($bridges.Count))"
-}
-Pass "sidecar is a child of the app"
-
 $second = Start-Process -FilePath $exe -PassThru
 Start-Sleep -Seconds 5
 $second.Refresh()
@@ -111,10 +103,7 @@ Pass "single instance"
 if (-not $SkipClose) {
     $app.CloseMainWindow() | Out-Null
     if (-not $app.WaitForExit(15000)) { Fail "app did not exit within 15 s of closing the window" }
-    Start-Sleep -Seconds 3
-    $left = @(Get-Process rapoo-bridge -ErrorAction SilentlyContinue)
-    if ($left.Count -ne 0) { Fail "sidecar still running after the app exited" }
-    Pass "clean shutdown (app and sidecar exited)"
+    Pass "clean shutdown"
 }
 
 if (Test-Path $gateData) { Remove-Item $gateData -Recurse -Force -ErrorAction SilentlyContinue }

@@ -1,23 +1,16 @@
-using RapooControl.Models;
+using RapooControl.Device;
 using RapooControl.Services;
 
 namespace RapooControl.ViewModels;
 
-/// <summary>One editable DPI stage row.</summary>
-public sealed class DpiStageViewModel : ObservableObject
+/// <summary>One editable DPI stage row; values snap to the sensor's 50 DPI grid.</summary>
+public sealed class DpiStageViewModel(int index, int dpi) : ObservableObject
 {
-    private double _x;
-    private double _y;
+    private double _x = dpi;
+    private double _y = dpi;
     private bool _isVisible = true;
 
-    public DpiStageViewModel(int index, double x, double y)
-    {
-        Index = index;
-        _x = Normalize(x, 800);
-        _y = Normalize(y, 800);
-    }
-
-    public int Index { get; }
+    public int Index { get; } = index;
 
     public string Label => LocalizationService.Instance.IsJapanese ? $"ステージ {Index}" : $"Stage {Index}";
 
@@ -25,31 +18,16 @@ public sealed class DpiStageViewModel : ObservableObject
 
     public string YLabel => $"{Label} Y DPI";
 
-    internal void RefreshLocalization()
-    {
-        OnPropertyChanged(nameof(Label));
-        OnPropertyChanged(nameof(XLabel));
-        OnPropertyChanged(nameof(YLabel));
-    }
-
     public double X
     {
         get => _x;
-        set
-        {
-            var normalized = Normalize(value, _x);
-            SetProperty(ref _x, normalized);
-        }
+        set => SetProperty(ref _x, Snap(value, _x));
     }
 
     public double Y
     {
         get => _y;
-        set
-        {
-            var normalized = Normalize(value, _y);
-            SetProperty(ref _y, normalized);
-        }
+        set => SetProperty(ref _y, Snap(value, _y));
     }
 
     public bool IsVisible
@@ -58,14 +36,13 @@ public sealed class DpiStageViewModel : ObservableObject
         set => SetProperty(ref _isVisible, value);
     }
 
-    private static double Normalize(double value, double fallback)
+    internal void RefreshLocalization()
     {
-        if (double.IsNaN(value) || double.IsInfinity(value))
-        {
-            return fallback;
-        }
-
-        var clamped = Math.Clamp(value, RapooLimits.MinDpi, RapooLimits.MaxDpi);
-        return Math.Round(clamped / RapooLimits.DpiStep, MidpointRounding.AwayFromZero) * RapooLimits.DpiStep;
+        OnPropertyChanged(nameof(Label));
+        OnPropertyChanged(nameof(XLabel));
+        OnPropertyChanged(nameof(YLabel));
     }
+
+    private static double Snap(double value, double fallback) =>
+        double.IsFinite(value) ? DpiConfig.Normalize((int)Math.Round(value)) : fallback;
 }

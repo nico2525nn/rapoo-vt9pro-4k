@@ -1,6 +1,7 @@
 using System.ComponentModel;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
+using RapooControl.Device;
 using RapooControl.Services;
 using RapooControl.ViewModels;
 
@@ -10,16 +11,13 @@ public sealed partial class SensorPage : Page, IConfigPageActions
 {
     public sealed record Option(int Value, string Label);
 
-    private BridgeSensor? _sensor;
-    private int _deviceRevision;
-    private bool _debounceUsesMilliseconds;
-    private List<BridgeDebounceStep>? _debounceSteps;
+    private Snapshot? _saved;
     private MainViewModel ViewModel => App.Instance.ViewModel;
     public PageFeedback Feedback { get; } = new();
 
-    private bool HasConfiguration => _sensor is not null && _deviceRevision == ViewModel.DeviceRevision;
-    private bool IsDirty => HasConfiguration && GetPatch(_sensor!).Count > 0;
-    public bool CanReload => !Feedback.IsBusy && ViewModel.DeviceService is not null && ViewModel.CanConfigureDevice;
+    private bool HasConfiguration => _saved?.Generation == ViewModel.DeviceGeneration;
+    private bool IsDirty => HasConfiguration && Draft() != _saved!.Sensor;
+    public bool CanReload => !Feedback.IsBusy && ViewModel.CanConfigureDevice;
     public bool CanApply => CanReload && IsDirty;
     public event EventHandler? ActionsChanged;
 
@@ -53,86 +51,55 @@ public sealed partial class SensorPage : Page, IConfigPageActions
         LocalizationService.Instance.Apply(this);
         ViewModel.PropertyChanged += DeviceStatusChanged;
         UpdateControls();
-        if (IsDirty || ViewModel.DeviceService is not { } service)
+        if (IsDirty)
         {
             return;
         }
-
-        await Feedback.RunAsync(async () =>
+        if (ViewModel.Device.Cached is { } cached && cached.Generation == ViewModel.DeviceGeneration)
         {
-            await ViewModel.InitializeAsync();
-            var revision = ViewModel.DeviceRevision;
-            if (service.CachedSnapshot is { Sensor: not null } snapshot)
-            {
-                await LoadDebounceStepsAsync(service);
-                EnsureRevision(revision);
-                LoadSnapshot(snapshot, revision);
-            }
-            else if (ViewModel.CanConfigureDevice)
-            {
-                await LoadAsync(service);
-            }
-        });
+            Show(cached);
+        }
+        else if (ViewModel.CanConfigureDevice)
+        {
+            await ReloadAsync();
+        }
     }
 
     private void Page_Unloaded(object sender, RoutedEventArgs e) => ViewModel.PropertyChanged -= DeviceStatusChanged;
 
     private void DeviceStatusChanged(object? sender, PropertyChangedEventArgs e)
     {
-        if (e.PropertyName == nameof(MainViewModel.CanConfigureDevice))
+        if (e.PropertyName is nameof(MainViewModel.CanConfigureDevice) or nameof(MainViewModel.DeviceGeneration))
         {
             UpdateControls();
         }
     }
 
-    public Task ReloadAsync() => CanReload && ViewModel.DeviceService is { } service
-        ? Feedback.RunAsync(() => LoadAsync(service), PageFeedback.Reloaded)
+    public Task ReloadAsync() => CanReload
+        ? Feedback.RunAsync(async () => Show(await ViewModel.Device.ReadAsync()), PageFeedback.Reloaded)
         : Task.CompletedTask;
 
-    private async Task LoadAsync(RealRapooService service)
-    {
-        var revision = ViewModel.DeviceRevision;
-        await LoadDebounceStepsAsync(service);
-        var snapshot = await service.RefreshSnapshotAsync();
-        EnsureRevision(revision);
-        LoadSnapshot(snapshot, revision);
-    }
+    public Task ApplyAsync() => CanApply && _saved is { } saved
+        ? Feedback.RunAsync(async () => Show(await ViewModel.Device.SetSensorAsync(saved.Generation, Draft())), PageFeedback.Applied)
+        : Task.CompletedTask;
 
-    private void EnsureRevision(int revision)
+    private void Show(Snapshot snapshot)
     {
-        if (revision != ViewModel.DeviceRevision)
-        {
-            throw new InvalidOperationException(
-                LocalizationService.Instance.T("接続先が変わりました。設定を再読み込みしてください。"));
-        }
-    }
-
-    private async Task LoadDebounceStepsAsync(RealRapooService service)
-    {
-        _debounceSteps ??= (await service.GetCatalogAsync()).DebounceSteps
-            ?? throw new InvalidOperationException("デバウンスの選択肢を読み取れませんでした。");
-    }
-
-    private void LoadSnapshot(BridgeSnapshot snapshot, int revision)
-    {
-        var sensor = snapshot.Sensor ?? throw new InvalidOperationException("センサー設定を読み取れませんでした。");
-        _debounceUsesMilliseconds = snapshot.Model?.ProtocolGen == 2;
-        var debounce = _debounceUsesMilliseconds
+        var sensor = snapshot.Sensor;
+        var debounce = snapshot.Opcodes.Gen == 2
             ? Enumerable.Range(0, 33).Select(ms => new Option(ms, $"{ms} ms")).ToArray()
-            : _debounceSteps!.Select(step => new Option(step.Index, step.Label)).ToArray();
-        var liftOff = Enumerable.Range(0, 11).Select(level => new Option(level, $"{1 + level / 10.0:F1} mm")).ToArray();
-        Select(LiftOff, liftOff, sensor.LiftOffLevel);
-        Select(PressDebounce, debounce, _debounceUsesMilliseconds ? sensor.PressDebounceMs : sensor.PressDebounceStep);
-        Select(ReleaseDebounce, debounce, _debounceUsesMilliseconds ? sensor.ReleaseDebounceMs : sensor.ReleaseDebounceStep);
-        Angle.Value = sensor.SensorAngleDeg;
+            : Protocol.DebounceSteps.Select((step, index) => new Option(index, step.Label)).ToArray();
+        Select(LiftOff, Enumerable.Range(0, 11).Select(level => new Option(level, $"{1 + level / 10.0:F1} mm")).ToArray(), sensor.LiftOff);
+        Select(PressDebounce, debounce, sensor.PressDebounce);
+        Select(ReleaseDebounce, debounce, sensor.ReleaseDebounce);
+        Angle.Value = sensor.AngleDeg;
         SleepMinutes.Value = sensor.SleepMinutes;
         MotionSync.IsOn = sensor.MotionSync;
-        Ripple.IsOn = sensor.RippleControl;
+        Ripple.IsOn = sensor.Ripple;
         Correction.IsOn = sensor.LinearCorrection;
         GlassMode.IsOn = sensor.GlassMode;
-        LedLowPower.IsOn = sensor.LedLowPowerMode != 0;
-        _sensor = sensor;
-        _deviceRevision = revision;
+        LedLowPower.IsOn = sensor.LedLowPower;
+        _saved = snapshot;
         UpdateControls();
     }
 
@@ -142,65 +109,15 @@ public sealed partial class SensorPage : Page, IConfigPageActions
         control.SelectedItem = options.FirstOrDefault(option => option.Value == value);
     }
 
-    public async Task ApplyAsync()
+    private SensorConfig Draft()
     {
-        if (!CanReload || !HasConfiguration || ViewModel.DeviceService is not { } service)
-        {
-            return;
-        }
-
-        var patch = GetPatch(_sensor!);
-        if (patch.Count == 0)
-        {
-            Feedback.Message = PageFeedback.NoChanges;
-            return;
-        }
-
-        var revision = ViewModel.DeviceRevision;
-        var generation = ViewModel.DeviceGeneration;
-        var session = ViewModel.DeviceSessionId;
-        await Feedback.RunAsync(async () =>
-        {
-            var snapshot = await service.ApplySensorAsync(patch, generation, session);
-            EnsureRevision(revision);
-            LoadSnapshot(snapshot, revision);
-        }, PageFeedback.Applied);
-    }
-
-    private Dictionary<string, object> GetPatch(BridgeSensor sensor)
-    {
-        var patch = new Dictionary<string, object>();
-        AddSelection("liftOffLevel", LiftOff, sensor.LiftOffLevel);
-        AddSelection("pressDebounceStep", PressDebounce, _debounceUsesMilliseconds ? sensor.PressDebounceMs : sensor.PressDebounceStep);
-        AddSelection("releaseDebounceStep", ReleaseDebounce, _debounceUsesMilliseconds ? sensor.ReleaseDebounceMs : sensor.ReleaseDebounceStep);
-        Change("sensorAngleDeg", double.IsNaN(Angle.Value) ? sensor.SensorAngleDeg : (int)Math.Round(Angle.Value), sensor.SensorAngleDeg);
-        Change("sleepMinutes", double.IsNaN(SleepMinutes.Value) ? sensor.SleepMinutes : (int)Math.Round(SleepMinutes.Value), sensor.SleepMinutes);
-        Change("motionSync", MotionSync.IsOn, sensor.MotionSync);
-        Change("rippleControl", Ripple.IsOn, sensor.RippleControl);
-        Change("linearCorrection", Correction.IsOn, sensor.LinearCorrection);
-        Change("glassMode", GlassMode.IsOn, sensor.GlassMode);
-        if (LedLowPower.IsOn != (sensor.LedLowPowerMode != 0))
-        {
-            patch["ledLowPowerMode"] = LedLowPower.IsOn ? 1 : 0;
-        }
-
-        return patch;
-
-        void Change<T>(string key, T next, T current) where T : struct
-        {
-            if (!EqualityComparer<T>.Default.Equals(next, current))
-            {
-                patch[key] = next;
-            }
-        }
-
-        void AddSelection(string key, ComboBox control, int current)
-        {
-            if (control.SelectedItem is Option option)
-            {
-                Change(key, option.Value, current);
-            }
-        }
+        var saved = _saved!.Sensor;
+        static int Pick(ComboBox box, int fallback) => box.SelectedItem is Option option ? option.Value : fallback;
+        static int Number(NumberBox box, int fallback) => double.IsNaN(box.Value) ? fallback : (int)Math.Round(box.Value);
+        return new SensorConfig(
+            Pick(LiftOff, saved.LiftOff), MotionSync.IsOn, Pick(PressDebounce, saved.PressDebounce),
+            Pick(ReleaseDebounce, saved.ReleaseDebounce), Number(SleepMinutes, saved.SleepMinutes), Ripple.IsOn,
+            Correction.IsOn, Number(Angle, saved.AngleDeg), GlassMode.IsOn, LedLowPower.IsOn);
     }
 
     private void DraftChanged()
@@ -214,8 +131,7 @@ public sealed partial class SensorPage : Page, IConfigPageActions
 
     private void UpdateControls()
     {
-        Editor.Visibility = HasConfiguration ? Visibility.Visible : Visibility.Collapsed;
-        PowerCard.Visibility = Editor.Visibility;
+        Editor.Visibility = PowerCard.Visibility = HasConfiguration ? Visibility.Visible : Visibility.Collapsed;
         Editor.IsEnabled = PowerEditor.IsEnabled = HasConfiguration && CanReload;
         DeviceNotice.Text = ViewModel.SettingsNotice;
         DeviceNotice.Visibility = DeviceNotice.Text.Length > 0 ? Visibility.Visible : Visibility.Collapsed;

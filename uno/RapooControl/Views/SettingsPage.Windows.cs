@@ -13,7 +13,7 @@ public sealed partial class SettingsPage
 {
     private async void BrowseUpdater_Click(object sender, RoutedEventArgs e)
     {
-        if (ViewModel.DeviceService is not { } service || App.Instance.MainWindow is not { } window)
+        if (App.Instance.MainWindow is not { } window)
         {
             return;
         }
@@ -42,7 +42,7 @@ public sealed partial class SettingsPage
             }
 
             await Feedback.RunAsync(
-                () => service.OpenFirmwareUpdaterAsync(file.Path),
+                () => ViewModel.Device.LaunchUpdaterAsync(file.Path),
                 "公式ソフトを起動しました。");
         }
         catch (Exception ex)

@@ -214,38 +214,6 @@ public sealed class LocalizationService
         ["スリープ時間"] = "Sleep time",
     };
 
-    private static readonly Dictionary<string, string> ActionEnglish = new()
-    {
-        ["left_click"] = "Mouse · Left Click",
-        ["right_click"] = "Mouse · Right Click",
-        ["middle_click"] = "Mouse · Middle Click",
-        ["forward"] = "Mouse · Forward",
-        ["back"] = "Mouse · Back",
-        ["wheel_default"] = "Mouse · Standard scroll",
-        ["fire_triple"] = "Mouse · Triple left click",
-        ["dpi_plus"] = "DPI · Raise stage",
-        ["dpi_minus"] = "DPI · Lower stage",
-        ["dpi_cycle"] = "DPI · Cycle",
-        ["sniper_dpi"] = "DPI · Low DPI while held",
-        ["profile_switch"] = "Hardware · Onboard profile switch",
-        ["polling_switch"] = "Hardware · Polling rate switch",
-        ["receiver_switch"] = "Hardware · Receiver switch",
-        ["media_play_pause"] = "Media · Play / Pause",
-        ["media_stop"] = "Media · Stop",
-        ["media_prev"] = "Media · Previous track",
-        ["media_next"] = "Media · Next track",
-        ["media_vol_up"] = "Media · Volume up",
-        ["media_vol_down"] = "Media · Volume down",
-        ["media_mute"] = "Media · Mute",
-        ["media_player"] = "App · Media player",
-        ["app_mail"] = "App · Mail",
-        ["app_calculator"] = "App · Calculator",
-        ["app_explorer"] = "App · File Explorer",
-        ["keyboard"] = "Keyboard",
-        ["disabled"] = "Disabled",
-        ["unknown"] = "Custom",
-    };
-
     private readonly ConditionalWeakTable<DependencyObject, ElementState> _states = new();
     private readonly string _prefsPath;
 
@@ -353,24 +321,14 @@ public sealed class LocalizationService
         return source;
     }
 
-    public string ActionLabel(BridgeButtonAction? action)
+    public string ActionLabel(Device.ButtonAction action) => action.Type switch
     {
-        if (action is null)
-        {
-            return string.Empty;
-        }
-        if (action.Type == "keyboard")
-        {
-            return action.LabelJa ?? action.KeyName ?? T("キーボード");
-        }
-        if (IsJapanese)
-        {
-            return action.LabelJa ?? action.Type ?? string.Empty;
-        }
-        return ActionEnglish.TryGetValue(action.Type ?? string.Empty, out var translation)
-            ? translation
-            : action.LabelJa ?? action.Type ?? string.Empty;
-    }
+        "keyboard" => action.LabelJa,
+        _ when IsJapanese => action.LabelJa,
+        "disabled" => "Disabled",
+        "unknown" => "Custom",
+        _ => action.Fixed!.En,
+    };
 
     /// <summary>Translates XAML content, including controls that have yet to be displayed.</summary>
     public void Apply(DependencyObject? root) => Apply(root, new HashSet<DependencyObject>());

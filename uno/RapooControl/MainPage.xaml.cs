@@ -11,7 +11,6 @@ public sealed partial class MainPage : Page
 {
     private IConfigPageActions? _activeActions;
     private bool _runningAction;
-    private bool CanRecoverBridge => ViewModel.HasError && ViewModel.DeviceService is { IsRunning: false };
 
     public MainViewModel ViewModel => App.Instance.ViewModel;
 
@@ -20,13 +19,6 @@ public sealed partial class MainPage : Page
     public MainPage()
     {
         InitializeComponent();
-        ViewModel.PropertyChanged += (_, args) =>
-        {
-            if (args.PropertyName == nameof(MainViewModel.HasError))
-            {
-                UpdateActionButtons();
-            }
-        };
         Loaded += (_, _) =>
         {
             LocalizationService.Instance.Apply(this);
@@ -88,24 +80,13 @@ public sealed partial class MainPage : Page
 
     private void UpdateActionButtons()
     {
-        ReloadButton.IsEnabled = !_runningAction && (CanRecoverBridge || _activeActions?.CanReload == true);
+        ReloadButton.IsEnabled = !_runningAction && _activeActions?.CanReload == true;
         ApplyButton.IsEnabled = !_runningAction && _activeActions?.CanApply == true;
     }
 
     private async void Reload_Click(object sender, RoutedEventArgs e)
     {
-        if (CanRecoverBridge)
-        {
-            await RunActionAsync(async () =>
-            {
-                await ViewModel.RefreshAsync();
-                if (_activeActions is { CanReload: true } recoveredPage)
-                {
-                    await recoveredPage.ReloadAsync();
-                }
-            });
-        }
-        else if (_activeActions is { CanReload: true } page)
+        if (_activeActions is { CanReload: true } page)
         {
             await RunActionAsync(page.ReloadAsync);
         }

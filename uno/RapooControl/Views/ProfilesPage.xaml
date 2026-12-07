@@ -2,7 +2,7 @@
     x:Class="RapooControl.Views.ProfilesPage"
     xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
     xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
-    xmlns:services="using:RapooControl.Services"
+    xmlns:device="using:RapooControl.Device"
     NavigationCacheMode="Required"
     Loaded="Page_Loaded"
     Unloaded="Page_Unloaded">
@@ -35,7 +35,7 @@
                             </Style>
                         </ListView.ItemContainerStyle>
                         <ListView.ItemTemplate>
-                            <DataTemplate x:DataType="services:BridgePreset">
+                            <DataTemplate x:DataType="device:Preset">
                                 <StackPanel Padding="0,8" Spacing="4" Tag="loc-skip">
                                     <TextBlock Text="{x:Bind Name}" MaxLines="1" TextTrimming="CharacterEllipsis" />
                                     <TextBlock Style="{StaticResource MetricLabelStyle}" Text="{x:Bind Description}"

@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
-# Launch a published Linux bundle under Xvfb and verify the sidecar demo
-# protocol, the rendered window, the window icon, and that the UI still
-# repaints. This is the release smoke check.
+# Launch a published Linux bundle in demo mode under Xvfb and verify the
+# rendered window, the window icon, and that the UI still repaints.
+# This is the release smoke check; the device layer is covered by unit tests.
 #
 # Requires: Xvfb, xdotool, ImageMagick (import/identify/compare), python3.
 set -euo pipefail
@@ -11,12 +11,6 @@ if [[ ! -x "$APP" ]]; then
   echo "smoke-linux: $APP is not executable; publish the bundle first" >&2
   exit 1
 fi
-BRIDGE=${BRIDGE:-$(dirname "$APP")/rapoo-bridge}
-if [[ ! -x "$BRIDGE" ]]; then
-  echo "smoke-linux: sidecar $BRIDGE is not executable" >&2
-  exit 1
-fi
-
 WORK=$(mktemp -d)
 cleanup() {
   rm -rf "$WORK"
@@ -29,39 +23,13 @@ export XDG_DATA_HOME="$WORK/data"
 mkdir -p "$HOME" "$XDG_CONFIG_HOME" "$XDG_DATA_HOME"
 export RAPOO_LANG=ja
 export RAPOO_DEMO=1
-# Never let the caller's environment redirect the bridge or swap in the mock.
-unset RAPOO_BRIDGE_PATH RAPOO_USE_MOCK RAPOO_START_HIDDEN
+unset RAPOO_START_HIDDEN
 if [[ -n "${DOTNET_ROOT:-}" ]]; then
   export DOTNET_ROOT
 fi
 SHOT=${SHOT:-${TMPDIR:-/tmp}/rapoo-smoke.png}
 LOG=$WORK/app.log
 
-cat >"$WORK/check_bridge.py" <<'PY'
-import json
-import sys
-
-for line in sys.stdin:
-    try:
-        obj = json.loads(line)
-    except json.JSONDecodeError:
-        continue
-    if obj.get("id") != 2:
-        continue
-    result = obj.get("result") or {}
-    firmware = result.get("firmware") or {}
-    assert result.get("demoMode") is True, result
-    assert firmware.get("mouseString") == "1.25", firmware
-    assert result.get("dpi") and result.get("sensor"), sorted(result)
-    print("bridge-demo-ok")
-    sys.exit(0)
-sys.exit("no snapshot response from sidecar")
-PY
-
-# Read _NET_WM_ICON as CARDINAL/32 and require the real app icon: a 50 px or
-# larger square, an opaque plate, a pale glyph spanning most of the canvas, and
-# transparent rounded corners. xprop's preview output is not parseable, so talk
-# to Xlib directly.
 cat >"$WORK/check_icon.py" <<'PY'
 import ctypes
 import ctypes.util
@@ -141,14 +109,6 @@ for x, y in ((0, 0), (width - 1, 0), (0, height - 1), (width - 1, height - 1)):
 print(f"window-icon-ok {width}x{height} bright={bright}")
 PY
 
-# Assert the sidecar reaches demo mode and can produce a complete snapshot
-# without touching real HID or the user's profile directory.
-printf '%s\n' \
-  '{"id":1,"method":"demo","params":{"enabled":true}}' \
-  '{"id":2,"method":"snapshot"}' |
-  timeout 15 "$BRIDGE" 2>"$WORK/bridge.err" |
-  python3 "$WORK/check_bridge.py"
-
 # The app must repaint when the UI is driven. A SIGSTOPped or hung process
 # keeps its old pixels, so a Settings click that changes nothing fails.
 xvfb-run -a -s "-screen 0 1280x900x24" bash -c '
@@ -182,23 +142,6 @@ xvfb-run -a -s "-screen 0 1280x900x24" bash -c '
   sleep 2
   python3 "$3" "$wid"
 
-  # The GUI must own a live sidecar. Probing the bundled sidecar independently
-  # is not enough: the child owned by the GUI could have exited.
-  bridge_pid=""
-  for _ in $(seq 1 20); do
-    for pid in $(cat /proc/"$app"/task/*/children 2>/dev/null || true); do
-      if [[ "$(cat "/proc/$pid/comm" 2>/dev/null)" == rapoo-bridge* ]]; then
-        bridge_pid=$pid
-        break 2
-      fi
-    done
-    sleep 0.25
-  done
-  if [[ -z "$bridge_pid" ]]; then
-    echo "smoke-linux: the GUI did not start its sidecar" >&2
-    exit 1
-  fi
-
   import -window "$wid" "$2"
   test -s "$2"
 
@@ -230,17 +173,8 @@ xvfb-run -a -s "-screen 0 1280x900x24" bash -c '
   sd=$(identify -format "%[fx:standard_deviation]" "$2")
   python3 -c "import sys; sys.exit(0 if float(sys.argv[1]) > 0.02 else 1)" "$sd"
 
-  # Closing the app must also reap its sidecar.
   kill "$app" 2>/dev/null || true
   wait "$app" 2>/dev/null || true
-  for _ in $(seq 1 30); do
-    kill -0 "$bridge_pid" 2>/dev/null || break
-    sleep 0.1
-  done
-  if kill -0 "$bridge_pid" 2>/dev/null; then
-    echo "smoke-linux: the sidecar outlived the app" >&2
-    exit 1
-  fi
 ' "$APP" "$LOG" "$SHOT" "$WORK/check_icon.py" "$WORK/after.png"
 
 echo "smoke-linux: OK ($SHOT)"

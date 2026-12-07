@@ -7,6 +7,7 @@ using Microsoft.UI.Dispatching;
 using Microsoft.UI.Windowing;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
+using RapooControl.Device;
 using RapooControl.ViewModels;
 using WinRT.Interop;
 
@@ -66,17 +67,17 @@ public sealed partial class DesktopIntegration
         _normalItem = new ToggleMenuFlyoutItem
         {
             Text = loc.T("通常モード"),
-            Command = new RelayCommand(() => _ = SetModeAsync("normal")),
+            Command = new RelayCommand(() => _ = SetModeAsync(PollingMode.Normal)),
         };
         _lowItem = new ToggleMenuFlyoutItem
         {
             Text = loc.T("低頻度モード"),
-            Command = new RelayCommand(() => _ = SetModeAsync("low_freq")),
+            Command = new RelayCommand(() => _ = SetModeAsync(PollingMode.LowFrequency)),
         };
         _passiveItem = new ToggleMenuFlyoutItem
         {
             Text = loc.T("0-TX (完全受動)"),
-            Command = new RelayCommand(() => _ = SetModeAsync("passive_only")),
+            Command = new RelayCommand(() => _ = SetModeAsync(PollingMode.Passive)),
         };
         _demoItem = new ToggleMenuFlyoutItem
         {
@@ -360,17 +361,17 @@ public sealed partial class DesktopIntegration
         if (_normalItem is not null)
         {
             _normalItem.Text = loc.T("通常モード");
-            _normalItem.IsChecked = _viewModel.Mode == "normal";
+            _normalItem.IsChecked = _viewModel.Mode == PollingMode.Normal;
         }
         if (_lowItem is not null)
         {
             _lowItem.Text = loc.T("低頻度モード");
-            _lowItem.IsChecked = _viewModel.Mode == "low_freq";
+            _lowItem.IsChecked = _viewModel.Mode == PollingMode.LowFrequency;
         }
         if (_passiveItem is not null)
         {
             _passiveItem.Text = loc.T("0-TX (完全受動)");
-            _passiveItem.IsChecked = _viewModel.Mode == "passive_only";
+            _passiveItem.IsChecked = _viewModel.Mode == PollingMode.Passive;
         }
         if (_demoItem is not null)
         {
@@ -388,35 +389,21 @@ public sealed partial class DesktopIntegration
         }
     }
 
-    private async Task SetModeAsync(string mode)
-    {
-        if (_viewModel?.DeviceService is { } service)
-        {
-            try
-            {
-                await service.SetPollingModeAsync(mode);
-            }
-            catch (Exception ex)
-            {
-                System.Diagnostics.Debug.WriteLine($"tray mode: {ex}");
-                _viewModel.SetError(ex.Message);
-            }
-        }
-        UpdateTray(force: true);
-    }
+    private Task SetModeAsync(PollingMode mode) => RunAsync(vm => vm.Device.SetModeAsync(mode));
 
-    private async Task ToggleDemoAsync()
+    private Task ToggleDemoAsync() => RunAsync(vm => vm.Device.SetDemoAsync(!vm.IsDemoMode));
+
+    private async Task RunAsync(Func<MainViewModel, Task> action)
     {
-        if (_viewModel?.DeviceService is { } service)
+        if (_viewModel is { } viewModel)
         {
             try
             {
-                await service.SetDemoModeAsync(!_viewModel.IsDemoMode);
+                await action(viewModel);
             }
-            catch (Exception ex)
+            catch (DeviceException ex)
             {
-                System.Diagnostics.Debug.WriteLine($"tray demo: {ex}");
-                _viewModel.SetError(ex.Message);
+                viewModel.SetError(ex.Message);
             }
         }
         UpdateTray(force: true);

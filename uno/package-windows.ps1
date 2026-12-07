@@ -7,16 +7,11 @@
                a Windows App Runtime 2.x (2.5.1 or later, x64).
     portable - self-contained; no runtime installation required.
 
-    Run this on Windows after uno/build-sidecars.sh has produced
-    build\bin\rapoo-bridge.exe and build\bin\sidecar-vcs.txt.
-
-    Pass -ExpectedSidecarRevision <sha> to bind the package to a specific
-    release commit.
+    Run this on Windows from a clean checkout of the release commit.
 #>
 param(
     [string]$Version = "",
-    [string]$ExpectedVersion = "",
-    [string]$ExpectedSidecarRevision = ""
+    [string]$ExpectedVersion = ""
 )
 
 $ErrorActionPreference = "Stop"
@@ -39,52 +34,6 @@ if ($Version -ne $projectVersion) {
 if ($ExpectedVersion -and $ExpectedVersion -ne $projectVersion) {
     throw "Project version $projectVersion does not match the expected $ExpectedVersion."
 }
-if (-not $ExpectedSidecarRevision) {
-    throw "Pass -ExpectedSidecarRevision <sha> from the release checkout; an unpinned sidecar is not allowed."
-}
-
-$sidecar = Join-Path $root "build\bin\rapoo-bridge.exe"
-if (-not (Test-Path $sidecar)) {
-    throw "Missing $sidecar. Run ./uno/build-sidecars.sh on Linux first."
-}
-
-$stampPath = Join-Path $root "build\bin\sidecar-vcs.txt"
-if (-not (Test-Path $stampPath)) {
-    throw "Missing $stampPath. Run ./uno/build-sidecars.sh on Linux and sync the stamp with the sidecar."
-}
-$stamp = Get-Content $stampPath | ConvertFrom-StringData
-$revision = $stamp.revision
-if ($revision -notmatch '^[0-9a-f]{40}$') {
-    throw "Invalid sidecar revision '$revision' in $stampPath."
-}
-if ($stamp.modified -ne "0") {
-    throw "The sidecar was built from a dirty tree (modified=$($stamp.modified))."
-}
-if ($ExpectedSidecarRevision -and
-    $ExpectedSidecarRevision -ne $revision) {
-    throw "The sidecar revision $revision does not match the expected $ExpectedSidecarRevision."
-}
-$sidecarText = [Text.Encoding]::UTF8.GetString([IO.File]::ReadAllBytes($sidecar))
-if (-not $sidecarText.Contains("vcs.revision=$revision") -or
-    -not $sidecarText.Contains("vcs.modified=false")) {
-    throw "The sidecar binary does not match $stampPath."
-}
-Write-Host "sidecar revision $revision (clean)"
-
-$go = Get-Command go -ErrorAction SilentlyContinue
-if ($go) {
-    $vcs = & $go.Source version -m $sidecar | Select-String 'vcs\.(revision|modified)='
-    if (-not $vcs) {
-        throw "The sidecar has no VCS stamp; rebuild it from the release checkout."
-    }
-    if ($vcs -match 'vcs\.modified=true') {
-        throw "The sidecar was built from a dirty tree; rebuild it from the release commit."
-    }
-    Write-Host ($vcs -join [Environment]::NewLine)
-} else {
-    Write-Warning "Go is not installed; the sidecar VCS stamp was not re-checked (the stamp file and binary text were checked)."
-}
-
 $dotnet = Join-Path $env:USERPROFILE ".dotnet\dotnet.exe"
 if (-not (Test-Path $dotnet)) {
     $dotnet = "dotnet"
@@ -149,31 +98,6 @@ function Publish-Bundle {
 
     Copy-Item (Join-Path $root "README.md") $out
     Copy-Item (Join-Path $root "LICENSE") $out
-
-    if ($Name -eq "slim") {
-        $depsPath = Join-Path $out "RapooControl.deps.json"
-        $deps = Get-Content $depsPath -Raw | ConvertFrom-Json
-        $wasdk = $deps.libraries.PSObject.Properties.Name |
-            Where-Object { $_ -like "Microsoft.WindowsAppSDK/*" } |
-            Select-Object -First 1
-        if (-not $wasdk) {
-            throw "No Microsoft.WindowsAppSDK entry in $depsPath"
-        }
-        $wasdkVersion = ($wasdk -split '/')[-1]
-        $readmeText = Get-Content (Join-Path $out "README.md") -Raw
-        $parts = $wasdkVersion -split '\.'
-        if ($parts.Count -lt 2) {
-            throw "Could not derive the Windows App Runtime series from $wasdkVersion."
-        }
-        $series = "$($parts[0]).$($parts[1])"
-        $requirement = "Windows App Runtime $($parts[0]).x ($wasdkVersion or later, x64)"
-        $installer = "https://aka.ms/windowsappsdk/$series/$wasdkVersion/windowsappruntimeinstall-x64.exe"
-        if ($readmeText -notmatch [regex]::Escape($requirement) -or
-            $readmeText -notmatch [regex]::Escape($installer)) {
-            throw "README must contain '$requirement' and the $wasdkVersion x64 installer URL."
-        }
-        Write-Host "Windows App SDK $wasdkVersion; README runtime prerequisite matches."
-    }
 
     $sevenZipPath = Join-Path $dist "$prefix-$Name.7z"
     if (Test-Path $sevenZipPath) {

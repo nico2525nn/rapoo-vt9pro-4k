@@ -38,17 +38,15 @@ public sealed partial class DpiPage : Page, IConfigPageActions
         if (ViewModel.Dpi.IsDirty)
         {
             ActionsChanged?.Invoke(this, EventArgs.Empty);
-            return;
         }
-
-        await Feedback.RunAsync(async () =>
+        else if (ViewModel.Device.Cached is { } cached && cached.Generation == ViewModel.DeviceGeneration)
         {
-            await ViewModel.InitializeAsync();
-            if (ViewModel.CanConfigureDevice || ViewModel.DeviceService?.CachedSnapshot?.Dpi is not null)
-            {
-                await ReadAsync(refresh: false);
-            }
-        });
+            ViewModel.Dpi.Load(cached);
+        }
+        else if (ViewModel.CanConfigureDevice)
+        {
+            await ReloadAsync();
+        }
     }
 
     private void Page_Unloaded(object sender, RoutedEventArgs e)
@@ -63,7 +61,6 @@ public sealed partial class DpiPage : Page, IConfigPageActions
         {
             Feedback.Message = string.Empty;
         }
-
         if (e.PropertyName is nameof(DpiPageViewModel.IsDirty) or nameof(DpiPageViewModel.CanEdit) or nameof(MainViewModel.CanConfigureDevice))
         {
             ActionsChanged?.Invoke(this, EventArgs.Empty);
@@ -71,37 +68,10 @@ public sealed partial class DpiPage : Page, IConfigPageActions
     }
 
     public Task ReloadAsync() => CanReload
-        ? Feedback.RunAsync(() => ReadAsync(refresh: true), PageFeedback.Reloaded)
+        ? Feedback.RunAsync(async () => ViewModel.Dpi.Load(await ViewModel.Device.ReadAsync()), PageFeedback.Reloaded)
         : Task.CompletedTask;
 
     public Task ApplyAsync() => CanApply
         ? Feedback.RunAsync(ViewModel.Dpi.ApplyAsync, PageFeedback.Applied)
         : Task.CompletedTask;
-
-    private async Task ReadAsync(bool refresh)
-    {
-        if (ViewModel.DeviceService is not { } service)
-        {
-            await ViewModel.Dpi.LoadAsync();
-            return;
-        }
-
-        var revision = ViewModel.DeviceRevision;
-        var snapshot = (refresh ? null : service.CachedSnapshot) ?? await service.RefreshSnapshotAsync();
-        EnsureRevision(revision);
-        ViewModel.Dpi.SetMaxRate(snapshot.Model?.MaxRateHz ?? 4000);
-        var dpi = snapshot.Dpi ?? throw new InvalidOperationException("DPI設定を読み取れませんでした。");
-        var rate = snapshot.Sensor?.PollingRateHz ?? (await service.GetStatusAsync()).PollingRateHz;
-        EnsureRevision(revision);
-        ViewModel.Dpi.LoadConfiguration(RealRapooService.MapDpiConfiguration(dpi), rate);
-    }
-
-    private void EnsureRevision(int revision)
-    {
-        if (revision != ViewModel.DeviceRevision)
-        {
-            throw new InvalidOperationException(
-                LocalizationService.Instance.T("接続先が変わりました。設定を再読み込みしてください。"));
-        }
-    }
 }

@@ -2,6 +2,7 @@ using System.Collections.ObjectModel;
 using System.ComponentModel;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
+using RapooControl.Device;
 using RapooControl.Services;
 using RapooControl.ViewModels;
 
@@ -12,10 +13,10 @@ public sealed partial class ProfilesPage : Page, IConfigPageActions
     private bool _loaded;
     private MainViewModel ViewModel => App.Instance.ViewModel;
     public PageFeedback Feedback { get; } = new();
-    public ObservableCollection<BridgePreset> Presets { get; } = [];
+    public ObservableCollection<Preset> Presets { get; } = [];
 
-    public bool CanReload => !Feedback.IsBusy && ViewModel.DeviceService is not null;
-    public bool CanApply => CanReload && _loaded && ViewModel.CanConfigureDevice && ProfilesList.SelectedItem is BridgePreset;
+    public bool CanReload => !Feedback.IsBusy;
+    public bool CanApply => CanReload && _loaded && ViewModel.CanConfigureDevice && ProfilesList.SelectedItem is Preset;
     public event EventHandler? ActionsChanged;
 
     public ProfilesPage()
@@ -35,29 +36,23 @@ public sealed partial class ProfilesPage : Page, IConfigPageActions
     {
         ViewModel.PropertyChanged += DeviceStatusChanged;
         UpdateControls();
-        if (_loaded || ViewModel.DeviceService is not { } service)
+        if (!_loaded)
         {
-            return;
+            await Feedback.RunAsync(ReadProfilesAsync);
         }
-        await Feedback.RunAsync(() => ReadProfilesAsync(service));
     }
 
-    public Task ReloadAsync() => CanReload && ViewModel.DeviceService is { } service
-        ? Feedback.RunAsync(() => ReadProfilesAsync(service), PageFeedback.Reloaded)
+    public Task ReloadAsync() => CanReload
+        ? Feedback.RunAsync(ReadProfilesAsync, PageFeedback.Reloaded)
         : Task.CompletedTask;
 
-    private async Task ReadProfilesAsync(RealRapooService service)
+    private async Task ReadProfilesAsync()
     {
-        await ViewModel.InitializeAsync();
-        var selectedId = (ProfilesList.SelectedItem as BridgePreset)?.Id;
-        var presets = await service.ListPresetsAsync();
+        var selectedId = (ProfilesList.SelectedItem as Preset)?.Id;
         Presets.Clear();
-        foreach (var preset in presets)
+        foreach (var preset in await ViewModel.Device.ListPresetsAsync())
         {
-            if (!preset.BuiltIn)
-            {
-                Presets.Add(preset);
-            }
+            Presets.Add(preset);
         }
         ProfilesList.SelectedItem = Presets.FirstOrDefault(preset => preset.Id == selectedId);
         _loaded = true;
@@ -84,7 +79,7 @@ public sealed partial class ProfilesPage : Page, IConfigPageActions
 
     private async void Save_Click(object sender, RoutedEventArgs e)
     {
-        if (ViewModel.DeviceService is not { } service || !ViewModel.CanConfigureDevice)
+        if (!ViewModel.CanConfigureDevice)
         {
             return;
         }
@@ -109,7 +104,7 @@ public sealed partial class ProfilesPage : Page, IConfigPageActions
 
         await Feedback.RunAsync(async () =>
         {
-            var preset = await service.SavePresetAsync(name.Text.Trim(), description.Text.Trim());
+            var preset = await ViewModel.Device.SavePresetAsync(name.Text.Trim(), description.Text.Trim());
             Presets.Insert(0, preset);
             ProfilesList.SelectedItem = preset;
         }, "プロファイルを保存しました。");
@@ -117,24 +112,22 @@ public sealed partial class ProfilesPage : Page, IConfigPageActions
 
     public Task ApplyAsync()
     {
-        if (!CanApply || ViewModel.DeviceService is not { } service ||
-            ProfilesList.SelectedItem is not BridgePreset preset)
+        if (!CanApply || ProfilesList.SelectedItem is not Preset preset)
         {
             return Task.CompletedTask;
         }
 
         var generation = ViewModel.DeviceGeneration;
-        var session = ViewModel.DeviceSessionId;
         return Feedback.RunAsync(async () =>
         {
-            await service.ApplyPresetAsync(preset.Id, generation, session);
+            await ViewModel.Device.ApplyPresetAsync(generation, preset.Id);
             ProfilesList.SelectedItem = null;
         }, PageFeedback.Applied);
     }
 
     private async void Delete_Click(object sender, RoutedEventArgs e)
     {
-        if (ViewModel.DeviceService is not { } service || ProfilesList.SelectedItem is not BridgePreset preset)
+        if (ProfilesList.SelectedItem is not Preset preset)
         {
             return;
         }
@@ -155,7 +148,7 @@ public sealed partial class ProfilesPage : Page, IConfigPageActions
         }
         await Feedback.RunAsync(async () =>
         {
-            await service.DeletePresetAsync(preset.Id);
+            await ViewModel.Device.DeletePresetAsync(preset.Id);
             Presets.Remove(preset);
         }, "プロファイルを削除しました。");
     }
@@ -163,7 +156,7 @@ public sealed partial class ProfilesPage : Page, IConfigPageActions
     private void UpdateControls()
     {
         var idle = _loaded && !Feedback.IsBusy;
-        var selected = ProfilesList.SelectedItem is BridgePreset;
+        var selected = ProfilesList.SelectedItem is Preset;
         SaveButton.IsEnabled = idle && ViewModel.CanConfigureDevice;
         DeleteButton.IsEnabled = idle && selected;
         ProfilesList.IsEnabled = idle;
