@@ -9,17 +9,15 @@ Uno Platform and WinUI. One process: the UI and the HID device layer
 [Releases](https://github.com/nico2525nn/rapoo-vt9pro-4k/releases)
 
 Each platform has two bundles. **portable** is self-contained and the best
-choice for a fresh machine. **slim** is the smallest app download and needs the
-runtimes listed below. The Windows slim `.7z` is about one twelfth of the
-v1.4.0 Windows download, and the Linux slim `.tar.xz` is about one third of the
-v1.4.0 Linux tarball.
+choice for a fresh machine. **slim** is the smallest download and needs the
+runtimes listed below. Sizes are listed on each release page.
 
 | Bundle | Download | Requires |
 |:--|:--|:--|
-| Windows slim | `rapoo-control-uno-v1.6.1-windows-amd64-slim.7z` (8.4 MiB) / `.zip` (13.6 MiB) | .NET 10 Desktop Runtime, Windows App Runtime 2.x (2.5.1 or later, x64) |
-| Windows portable | `...-windows-amd64-portable.7z` (47.4 MiB) / `.zip` (75.9 MiB) | nothing |
-| Linux slim | `...-linux-amd64-slim.tar.xz` (15.3 MiB) / `.tar.gz` (21.7 MiB) | .NET 10 Runtime |
-| Linux portable | `...-linux-amd64-portable.tar.xz` (20.9 MiB) / `.tar.gz` (30.2 MiB) | nothing (X11 + OpenGL) |
+| Windows slim | `rapoo-control-uno-v<version>-windows-amd64-slim.7z` / `.zip` | .NET 10 Desktop Runtime, Windows App Runtime 2.x (2.5.1 or later, x64) |
+| Windows portable | `...-windows-amd64-portable.7z` / `.zip` | nothing |
+| Linux slim | `...-linux-amd64-slim.tar.xz` / `.tar.gz` | .NET 10 Runtime |
+| Linux portable | `...-linux-amd64-portable.tar.xz` / `.tar.gz` | nothing (X11 + OpenGL) |
 
 - A `.7z` needs [7-Zip](https://www.7-zip.org/); the `.zip` opens with Windows
   Explorer. On Linux, `tar.xz` is smaller and `tar.gz` is more widely supported.
@@ -34,8 +32,8 @@ v1.4.0 Linux tarball.
   runtimes also work. The installer is about 120 MB.
 - `checksums.txt` — SHA256 checksums for every asset.
 
-The v1.4.0 self-contained release remains available for reference. The v1.3.0
-WinUI/Wails releases are unchanged.
+Releases up to v1.6.1 shipped a Go sidecar next to the app; v1.3.0 and older
+are the WinUI/Wails apps. All of them stay available on the releases page.
 
 ## Screenshots
 
