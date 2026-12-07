@@ -29,10 +29,14 @@ public sealed class MouseClient : IDisposable
     private const int Retries = 2;
     private const int BusyPolls = 6;
 
+    /// <summary>Largest memory read the official tool uses; 28 would fit a frame but is unverified.</summary>
+    private const int MaxRead = 24;
+
     private readonly IHidDevice? _command;
     private readonly IHidDevice? _report;
     private readonly Thread? _reader;
     private readonly bool _fast;
+    private Firmware? _firmware;
     private long _lastExchange;
     private volatile bool _closed;
 
@@ -137,13 +141,21 @@ public sealed class MouseClient : IDisposable
     public Snapshot ReadSnapshot(long generation)
     {
         var battery = ReadBattery() ?? throw new DeviceException(DeviceError.Asleep);
-        var firmware = Version(Model.Target, Opcodes.Mouse) is { } mouse
+        _firmware ??= Version(Model.Target, Opcodes.Mouse) is { } mouse
             ? new Firmware(mouse, Model.Link == Link.Wireless ? Version(0xFF, Opcodes.Dongle) : null)
             : null;
-        var dpi = Protocol.DecodeDpi(ReadMemory(Protocol.AddrDpiX, 24), ReadMemory(Protocol.AddrDpiY, 24));
-        var polling = Protocol.DecodePollingRate(ReadMemory(Protocol.AddrPolling, 4)[0]);
-        var sensor = Protocol.DecodeSensor(ReadMemory(Protocol.AddrLiftOff, 4), ReadMemory(Protocol.AddrSensor, 8), Opcodes);
-        return new Snapshot(generation, Model, Opcodes, battery, firmware, polling, dpi, sensor, Protocol.DecodeButtons(ReadButtonTable()));
+        var (rate, dpi, sensor) = Protocol.DecodeSettings(ReadImage(), Opcodes);
+        return new Snapshot(generation, Model, Opcodes, battery, _firmware, rate, dpi, sensor, Protocol.DecodeButtons(ReadButtonTable()));
+    }
+
+    /// <summary>Re-reads only what <paramref name="changes"/> touched; everything else comes from <paramref name="before"/>.</summary>
+    public Snapshot Reread(Snapshot before, Changes changes)
+    {
+        var (rate, dpi, sensor) = changes.TouchesSettings
+            ? Protocol.DecodeSettings(ReadImage(), Opcodes)
+            : (before.PollingRateHz, before.Dpi, before.Sensor);
+        var buttons = changes.Buttons is null ? before.Buttons : Protocol.DecodeButtons(ReadButtonTable());
+        return before with { PollingRateHz = rate, Dpi = dpi, Sensor = sensor, Buttons = buttons };
     }
 
     private string? Version(byte target, byte opcode)
@@ -152,66 +164,62 @@ public sealed class MouseClient : IDisposable
         return response[0] == Protocol.StatusOk ? Protocol.ParseFirmware(response) : null;
     }
 
-    private byte[] ReadMemory(ushort address, int count)
+    /// <summary>Reads a range in the largest chunks the firmware is known to answer.</summary>
+    private byte[] ReadRange(int address, int length)
     {
-        var response = Exchange(Protocol.Command(Model, Opcodes.Read, Protocol.MemoryArgs(address, count)), write: false);
-        return response[0] switch
+        var data = new byte[length];
+        for (var offset = 0; offset < length; offset += MaxRead)
         {
-            Protocol.StatusOk => response[4..(4 + count)],
-            Protocol.StatusPending => throw new DeviceException(DeviceError.Asleep),
-            var status => throw new DeviceException(DeviceError.Io, $"read {address:X4} status {status:X2}"),
-        };
-    }
-
-    private byte[] ReadButtonTable() =>
-        [.. ReadMemory(Protocol.AddrButtons, 24), .. ReadMemory(Protocol.AddrButtons + 24, 24), .. ReadMemory(Protocol.AddrButtons + 48, 8)];
-
-    // ---- writes: each returns how many memory blocks it changed ----
-
-    public int SetPollingRate(int hz)
-    {
-        if (hz > Model.MaxRateHz)
-        {
-            throw new DeviceException(DeviceError.Invalid, $"{hz} Hz > {Model.MaxRateHz} Hz");
+            var count = Math.Min(MaxRead, length - offset);
+            var response = Exchange(Protocol.Command(Model, Opcodes.Read, Protocol.MemoryArgs((ushort)(address + offset), count)), write: false);
+            if (response[0] != Protocol.StatusOk)
+            {
+                throw response[0] == Protocol.StatusPending
+                    ? new DeviceException(DeviceError.Asleep)
+                    : new DeviceException(DeviceError.Io, $"read {address + offset:X4} status {response[0]:X2}");
+            }
+            response.AsSpan(4, count).CopyTo(data.AsSpan(offset));
         }
-        var code = Protocol.EncodePollingRate(hz);
-        var current = ReadMemory(Protocol.AddrPolling, 4);
-        return Write((Protocol.AddrPolling, [code, current[1], Model.Link == Link.Wired ? code : current[2], current[3]], current));
+        return data;
     }
 
-    public int SetDpi(DpiConfig desired)
+    private byte[] ReadImage()
     {
-        desired = desired.Normalized();
-        var x = ReadMemory(Protocol.AddrDpiX, 24);
-        var y = ReadMemory(Protocol.AddrDpiY, 24);
-        var stage = ReadMemory(Protocol.AddrCurrentStage, 4);
-        var (nextX, nextY) = Protocol.EncodeDpi(x, y, desired);
-        return Write(
-            (Protocol.AddrDpiX, nextX, x[..16]),
-            (Protocol.AddrDpiY, nextY, y[..16]),
-            (Protocol.AddrCurrentStage, [(byte)(desired.CurrentStage - 1), stage[1], stage[2], stage[3]], stage));
+        var image = new byte[Protocol.ImageLength];
+        foreach (var (offset, length) in Protocol.ImageReads)
+        {
+            ReadRange(Protocol.ImageBase + offset, length).CopyTo(image, offset);
+        }
+        return image;
     }
 
-    public int SetSensor(SensorConfig desired)
-    {
-        var lod = ReadMemory(Protocol.AddrLiftOff, 4);
-        var sensor = ReadMemory(Protocol.AddrSensor, 8);
-        var (nextLod, nextSensor) = Protocol.EncodeSensor(lod, sensor, desired, Opcodes);
-        return Write((Protocol.AddrLiftOff, nextLod, lod), (Protocol.AddrSensor, nextSensor, sensor));
-    }
+    private byte[] ReadButtonTable() => ReadRange(Protocol.AddrButtons, Protocol.ButtonTableLength);
+
+    // ---- writes ----
 
     /// <summary>
-    /// Writes only the slots that change, new Left Click targets first, so a failure never leaves the
-    /// mouse without a clickable Left Click. Unchanged slots (for example onboard macros) are not touched.
+    /// Validates everything, then writes only the blocks that change. New Left Click targets go first so a
+    /// failure never leaves the mouse without one, and unchanged slots (onboard macros) are not touched.
+    /// Returns how many blocks were written.
     /// </summary>
-    public int SetButtons(IReadOnlyList<ButtonMapping> desired)
+    public int Apply(Changes changes)
     {
-        Protocol.ValidateButtons(desired);
-        var current = Protocol.DecodeButtons(ReadButtonTable()).ToDictionary(m => m.Slot.Id, m => m.Action);
-        return Write(desired
-            .OrderByDescending(m => m.Action.IsLeftClick)
-            .Select(m => (m.Slot.Address, m.Action.ToArray(), current[m.Slot.Id].ToArray()))
-            .ToArray());
+        changes.Validate(Model, Opcodes);
+        var writes = new List<(int Address, byte[] Data, byte[] Current)>();
+        if (changes.TouchesSettings)
+        {
+            var image = ReadImage();
+            var next = Protocol.EncodeSettings(image, changes, Model, Opcodes);
+            writes.AddRange(Protocol.Segments.Select(s => (Protocol.ImageBase + s.Offset, next[s.Offset..(s.Offset + s.Length)], image[s.Offset..(s.Offset + s.Length)])));
+        }
+        if (changes.Buttons is { } buttons)
+        {
+            var current = Protocol.DecodeButtons(ReadButtonTable()).ToDictionary(m => m.Slot.Id, m => m.Action);
+            writes.AddRange(buttons
+                .OrderByDescending(m => m.Action.IsLeftClick)
+                .Select(m => ((int)m.Slot.Address, m.Action.ToArray(), current[m.Slot.Id].ToArray())));
+        }
+        return Write(writes);
     }
 
     public void FactoryReset()
@@ -221,14 +229,14 @@ public sealed class MouseClient : IDisposable
     }
 
     /// <summary>A failure after an applied block is <see cref="DeviceError.Partial"/>.</summary>
-    private int Write(params (ushort Address, byte[] Data, byte[] Current)[] blocks)
+    private int Write(IEnumerable<(int Address, byte[] Data, byte[] Current)> blocks)
     {
         var written = 0;
         foreach (var (address, data, _) in blocks.Where(b => !b.Data.AsSpan().SequenceEqual(b.Current)))
         {
             try
             {
-                Exchange(Protocol.Command(Model, Opcodes.Write, Protocol.MemoryArgs(address, data.Length, data)), write: true);
+                Exchange(Protocol.Command(Model, Opcodes.Write, Protocol.MemoryArgs((ushort)address, data.Length, data)), write: true);
                 written++;
             }
             catch (DeviceException ex) when (written > 0)
@@ -262,47 +270,54 @@ public sealed class MouseClient : IDisposable
                 continue;
             }
             Pace();
-            for (var poll = 0; poll < BusyPolls; poll++)
+            if (AwaitReply(device, write, out last) is { } response)
             {
-                byte[] response;
-                try
-                {
-                    response = Protocol.Normalize(device.GetInputReport(Protocol.ReportId, Protocol.PacketLength)).ToArray();
-                }
-                catch (DeviceException ex) when (!write)
-                {
-                    last = ex;
-                    break;
-                }
-                catch (DeviceException ex)
-                {
-                    throw new DeviceException(DeviceError.ResultUnknown, ex.Message);
-                }
-                finally
-                {
-                    _lastExchange = Stopwatch.GetTimestamp();
-                }
-
-                var status = response.Length > 0 ? response[0] : -1;
-                var settling = (status == Protocol.StatusPending && poll < BusyPolls - 1) ||
-                    (status == Protocol.StatusUnsupported && poll < 2);
-                if (status == Protocol.StatusOk || (!write && !settling && status is Protocol.StatusPending or Protocol.StatusUnsupported))
-                {
-                    return response;
-                }
-                if (write && !settling)
-                {
-                    throw new DeviceException(DeviceError.ResultUnknown, $"status {status:X2}");
-                }
-                if (!settling)
-                {
-                    last = new DeviceException(DeviceError.Io, $"status {status:X2}");
-                    break;
-                }
-                Thread.Sleep(_fast ? 1 : 25);
+                return response;
             }
         }
         throw last ?? new DeviceException(DeviceError.Io);
+    }
+
+    /// <summary>
+    /// Polls GET_REPORT while the dongle says "pending" (0x02) or the buffer is not ready yet (0x00).
+    /// Returns null when a read should be resent.
+    /// </summary>
+    private byte[]? AwaitReply(IHidDevice device, bool write, out DeviceException? failure)
+    {
+        for (var poll = 0; ; poll++)
+        {
+            byte[] response;
+            try
+            {
+                response = Protocol.Normalize(device.GetInputReport(Protocol.ReportId, Protocol.PacketLength)).ToArray();
+            }
+            catch (DeviceException ex)
+            {
+                failure = ex;
+                return write ? throw new DeviceException(DeviceError.ResultUnknown, ex.Message) : null;
+            }
+            finally
+            {
+                _lastExchange = Stopwatch.GetTimestamp();
+            }
+
+            var status = response.Length > 0 ? response[0] : -1;
+            var settling = (status == Protocol.StatusPending && poll < BusyPolls - 1) || (status == Protocol.StatusUnsupported && poll < 2);
+            failure = new DeviceException(DeviceError.Io, $"status {status:X2}");
+            switch (settling)
+            {
+                case true:
+                    Thread.Sleep(_fast ? 1 : 25);
+                    continue;
+                case false when status == Protocol.StatusOk:
+                    return response;
+                case false when write:
+                    throw new DeviceException(DeviceError.ResultUnknown, failure.Message);
+                case false:
+                    // A read may legitimately end pending (asleep) or unsupported (other generation).
+                    return status is Protocol.StatusPending or Protocol.StatusUnsupported ? response : null;
+            }
+        }
     }
 
     /// <summary>The firmware needs a gap between reports (5 ms wired, 35 ms through the dongle).</summary>

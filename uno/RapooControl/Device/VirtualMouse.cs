@@ -40,18 +40,18 @@ public sealed class VirtualMouse : IHidProvider
         {
             ButtonAction.Of(slot.DefaultType).ToArray().CopyTo(Memory, slot.Address);
         }
-        Set(Protocol.AddrPolling, 0x01, 0x00, 0x01, 0xFF);
-        Set(Protocol.AddrLiftOff, 0x02, 0x01, 0x01, 0x00);
+        Set(0x0880, 0x01, 0x00, 0x01, 0xFF);
+        Set(0x0884, 0x02, 0x01, 0x01, 0x00);
         ushort[] dpi = [400, 800, 1200, 1600, 3200, 6400, 1000];
         for (var i = 0; i < dpi.Length; i++)
         {
-            BinaryPrimitives.WriteUInt16LittleEndian(Memory.AsSpan(Protocol.AddrDpiX + i * 2), dpi[i]);
-            BinaryPrimitives.WriteUInt16LittleEndian(Memory.AsSpan(Protocol.AddrDpiY + i * 2), dpi[i]);
+            BinaryPrimitives.WriteUInt16LittleEndian(Memory.AsSpan(0x0888 + i * 2), dpi[i]);
+            BinaryPrimitives.WriteUInt16LittleEndian(Memory.AsSpan(0x08C8 + i * 2), dpi[i]);
         }
-        Set(Protocol.AddrDpiX + 14, 6, 0);
-        Set(Protocol.AddrDpiY + 14, 6, 0);
-        Set(Protocol.AddrCurrentStage, 0x03, 0x00, 0x02, 0x01);
-        Set(Protocol.AddrSensor, 0x08, 0x08, 0x0A, 0x03, 0x00, 0x00, 0x01, 0x00);
+        Set(0x0888 + 14, 6, 0);
+        Set(0x08C8 + 14, 6, 0);
+        Set(0x0898, 0x03, 0x00, 0x02, 0x01);
+        Set(0x08C0, 0x08, 0x08, 0x0A, 0x03, 0x00, 0x00, 0x01, 0x00);
     }
 
     private void Set(int address, params byte[] bytes) => bytes.CopyTo(Memory, address);

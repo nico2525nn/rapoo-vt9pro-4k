@@ -165,3 +165,23 @@ csharp_style_expression_bodied_indexers = true:silent
 csharp_style_expression_bodied_accessors = true:silent
 csharp_style_expression_bodied_lambdas = true:silent
 csharp_style_expression_bodied_local_functions = false:silent
+
+# ---- Analyzer policy (strict; see Directory.Build.props) ----
+[*.cs]
+# x:Bind needs instance members on pages.
+dotnet_diagnostic.CA1822.severity = none
+# The version comes from the project file.
+dotnet_diagnostic.CA1016.severity = none
+# Dead code is an error, not a suggestion.
+dotnet_diagnostic.IDE0051.severity = warning
+dotnet_diagnostic.IDE0052.severity = warning
+# Keep methods small: cyclomatic complexity limit from CodeMetricsConfig.txt.
+dotnet_diagnostic.CA1502.severity = warning
+# Switch expressions over unions and enums must be exhaustive.
+dotnet_diagnostic.CS8509.severity = error
+dotnet_diagnostic.CS8524.severity = none
+
+[RapooControl.Tests/**.cs]
+# Test names read as sentences, and inline expectations stay next to the assertion.
+dotnet_diagnostic.CA1707.severity = none
+dotnet_diagnostic.CA1861.severity = none

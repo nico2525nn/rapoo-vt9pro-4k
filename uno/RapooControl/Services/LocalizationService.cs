@@ -300,7 +300,7 @@ public sealed class LocalizationService
     }
 
     public string Format(string source, params object[] arguments) =>
-        string.Format(T(source), arguments);
+        string.Format(System.Globalization.CultureInfo.CurrentCulture, T(source), arguments);
 
     /// <summary>Translates a device/validation error, never exposing Japanese in English mode.</summary>
     public string Error(string source)
@@ -308,6 +308,12 @@ public sealed class LocalizationService
         if (IsJapanese)
         {
             return source;
+        }
+        // DeviceException messages are "<Japanese reason> (<technical detail>)".
+        var split = source.IndexOf(" (", StringComparison.Ordinal);
+        if (split > 0 && English.TryGetValue(source[..split], out var reason))
+        {
+            return reason + source[split..];
         }
         if (English.TryGetValue(source, out var translation))
         {
@@ -401,80 +407,52 @@ public sealed class LocalizationService
         }
     }
 
+    /// <summary>Remembers each element's Japanese source text once, then shows its translation.</summary>
     private void TranslateElement(DependencyObject element)
     {
         var state = _states.GetValue(element, _ => new ElementState());
-
-        if (element is TextBlock textBlock)
+        switch (element)
         {
-            state.Text ??= textBlock.Text ?? string.Empty;
-            textBlock.Text = T(state.Text);
+            case TextBlock text:
+                text.Text = Source(ref state.Text, text.Text);
+                break;
+            case ContentControl { Content: string content } control:
+                control.Content = Source(ref state.Text, content);
+                break;
+            case TextBox box:
+                box.Header = Header(state, box.Header);
+                box.PlaceholderText = Source(ref state.Placeholder, box.PlaceholderText);
+                break;
+            case ComboBox box:
+                box.Header = Header(state, box.Header);
+                box.PlaceholderText = Source(ref state.Placeholder, box.PlaceholderText);
+                break;
+            case ToggleSwitch toggle:
+                toggle.Header = Header(state, toggle.Header);
+                toggle.OnContent = Source(ref state.On, Local(toggle, ToggleSwitch.OnContentProperty) ?? "オン");
+                toggle.OffContent = Source(ref state.Off, Local(toggle, ToggleSwitch.OffContentProperty) ?? "オフ");
+                break;
         }
-
-        if (element is ContentControl contentControl && contentControl.Content is string content)
-        {
-            state.Content ??= content;
-            contentControl.Content = T((string)state.Content);
-        }
-
-        if (element is TextBox textBox)
-        {
-            state.Header ??= textBox.Header;
-            if (state.Header is string header)
-            {
-                textBox.Header = T(header);
-            }
-            state.Placeholder ??= textBox.PlaceholderText ?? string.Empty;
-            textBox.PlaceholderText = T(state.Placeholder);
-        }
-
-        if (element is ComboBox comboBox)
-        {
-            state.Header ??= comboBox.Header;
-            if (state.Header is string header)
-            {
-                comboBox.Header = T(header);
-            }
-            state.Placeholder ??= comboBox.PlaceholderText ?? string.Empty;
-            comboBox.PlaceholderText = T(state.Placeholder);
-        }
-
-        if (element is ToggleSwitch toggle)
-        {
-            state.Header ??= toggle.Header;
-            if (state.Header is string header)
-            {
-                toggle.Header = T(header);
-            }
-            state.OnContent ??= toggle.ReadLocalValue(ToggleSwitch.OnContentProperty) == DependencyProperty.UnsetValue
-                ? "オン"
-                : toggle.OnContent;
-            if (state.OnContent is string on)
-            {
-                toggle.OnContent = T(on);
-            }
-            state.OffContent ??= toggle.ReadLocalValue(ToggleSwitch.OffContentProperty) == DependencyProperty.UnsetValue
-                ? "オフ"
-                : toggle.OffContent;
-            if (state.OffContent is string off)
-            {
-                toggle.OffContent = T(off);
-            }
-        }
-
         if (ToolTipService.GetToolTip(element) is string toolTip)
         {
-            state.ToolTip ??= toolTip;
-            ToolTipService.SetToolTip(element, T((string)state.ToolTip));
+            ToolTipService.SetToolTip(element, Source(ref state.ToolTip, toolTip));
         }
-
-        var automationName = AutomationProperties.GetName(element);
-        if (!string.IsNullOrEmpty(automationName))
+        if (AutomationProperties.GetName(element) is { Length: > 0 } name)
         {
-            state.AutomationName ??= automationName;
-            AutomationProperties.SetName(element, T(state.AutomationName));
+            AutomationProperties.SetName(element, Source(ref state.AutomationName, name));
         }
     }
+
+    private string Source(ref string? original, string? current) => T(original ??= current ?? string.Empty);
+
+    private object? Header(ElementState state, object? current)
+    {
+        state.Header ??= current;
+        return state.Header is string header ? T(header) : state.Header;
+    }
+
+    private static string? Local(DependencyObject element, DependencyProperty property) =>
+        element.ReadLocalValue(property) as string;
 
     private static readonly object ErrorLogGate = new();
 
@@ -506,12 +484,12 @@ public sealed class LocalizationService
     private static bool TryNormalize(string? value, out string language)
     {
         var normalized = (value ?? string.Empty).Trim().ToLowerInvariant();
-        if (normalized == "ja" || normalized == "jp" || normalized.StartsWith("ja-"))
+        if (normalized == "ja" || normalized == "jp" || normalized.StartsWith("ja-", StringComparison.Ordinal))
         {
             language = "ja";
             return true;
         }
-        if (normalized == "en" || normalized.StartsWith("en-"))
+        if (normalized == "en" || normalized.StartsWith("en-", StringComparison.Ordinal))
         {
             language = "en";
             return true;
@@ -523,12 +501,11 @@ public sealed class LocalizationService
     private sealed class ElementState
     {
         public string? Text;
-        public object? Content;
         public object? Header;
         public string? Placeholder;
-        public object? ToolTip;
+        public string? ToolTip;
         public string? AutomationName;
-        public object? OnContent;
-        public object? OffContent;
+        public string? On;
+        public string? Off;
     }
 }

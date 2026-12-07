@@ -118,17 +118,10 @@ public sealed class DpiPageViewModel : ObservableObject
         {
             return;
         }
-        var snapshot = saved;
-        var rate = PollingRateHz;
-        if (Draft() != saved.Dpi)
-        {
-            snapshot = await _shell.Device.SetDpiAsync(saved.Generation, Draft());
-        }
-        if (rate != saved.PollingRateHz)
-        {
-            snapshot = await _shell.Device.SetPollingRateAsync(saved.Generation, rate);
-        }
-        Load(snapshot);
+        var dpi = Draft();
+        Load(await _shell.Device.ApplyAsync(saved.Generation, new Changes(
+            PollingRateHz: PollingRateHz != saved.PollingRateHz ? PollingRateHz : null,
+            Dpi: dpi != saved.Dpi ? dpi : null)));
     }
 
     /// <summary>Called by the shell: a new mouse discards the loaded configuration.</summary>

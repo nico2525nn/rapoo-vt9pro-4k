@@ -195,6 +195,33 @@ public sealed record Snapshot(
     SensorConfig Sensor,
     IReadOnlyList<ButtonMapping> Buttons);
 
+/// <summary>What a write should change; null fields are left alone.</summary>
+public sealed record Changes(int? PollingRateHz = null, DpiConfig? Dpi = null, SensorConfig? Sensor = null, IReadOnlyList<ButtonMapping>? Buttons = null)
+{
+    public bool TouchesSettings => PollingRateHz is not null || Dpi is not null || Sensor is not null;
+
+    /// <summary>Throws before any I/O so an invalid request is never half applied.</summary>
+    public void Validate(Model model, Opcodes ops)
+    {
+        if (PollingRateHz is { } hz && (hz > model.MaxRateHz || Protocol.EncodePollingRate(hz) == 0))
+        {
+            throw new DeviceException(DeviceError.Invalid, $"{hz} Hz > {model.MaxRateHz} Hz");
+        }
+        _ = Dpi?.Normalized();
+        _ = Sensor is { } sensor ? Protocol.ValidateSensor(sensor, ops) : default;
+        if (Buttons is { } buttons)
+        {
+            Protocol.ValidateButtons(buttons);
+        }
+    }
+
+    public bool IsAppliedTo(Snapshot snapshot) =>
+        (PollingRateHz is not { } hz || snapshot.PollingRateHz == hz) &&
+        (Dpi is null || snapshot.Dpi == Dpi.Normalized()) &&
+        (Sensor is null || snapshot.Sensor == Sensor) &&
+        (Buttons is null || Buttons.All(b => snapshot.Buttons.Any(a => a.Slot.Id == b.Slot.Id && a.Action == b.Action)));
+}
+
 /// <summary>Pure frame builders, decoders, and the static catalog of the VT9 Pro 4K vendor protocol.</summary>
 public static class Protocol
 {
@@ -205,12 +232,6 @@ public static class Protocol
     public const byte StatusOk = 0x01;
     public const byte StatusPending = 0x02;
 
-    public const ushort AddrPolling = 0x0880;
-    public const ushort AddrLiftOff = 0x0884;
-    public const ushort AddrDpiX = 0x0888;
-    public const ushort AddrCurrentStage = 0x0898;
-    public const ushort AddrSensor = 0x08C0;
-    public const ushort AddrDpiY = 0x08C8;
     public const ushort AddrButtons = 0x0600;
     public const int ButtonTableLength = 56;
 
@@ -329,40 +350,69 @@ public static class Protocol
             ? p.Code
             : throw new DeviceException(DeviceError.Invalid, $"{hz} Hz");
 
-    /// <summary>Decodes the 24-byte X block at 0x0888 and the 16-byte Y block at 0x08C8.</summary>
-    public static DpiConfig DecodeDpi(ReadOnlySpan<byte> x, ReadOnlySpan<byte> y)
+    // ---- settings image: 0x0880..0x08DF ----
+
+    public const ushort ImageBase = 0x0880;
+    public const int ImageLength = 0x60;
+
+    /// <summary>The two ranges the image is read from: 0x0880..0x089B and 0x08C0..0x08D7.</summary>
+    public static readonly (int Offset, int Length)[] ImageReads = [(0x00, 0x1C), (0x40, 0x18)];
+
+    private const int Polling = 0x00, LiftOff = 0x04, DpiX = 0x08, Stage = 0x18, Sensor = 0x40, DpiY = 0x48;
+
+    /// <summary>Writable blocks, in the order the official tool writes them.</summary>
+    public static readonly (int Offset, int Length)[] Segments = [(Polling, 4), (DpiX, 16), (DpiY, 16), (Stage, 4), (LiftOff, 4), (Sensor, 8)];
+
+    public static (int PollingRateHz, DpiConfig Dpi, SensorConfig Sensor) DecodeSettings(byte[] image, Opcodes ops) =>
+        (DecodePollingRate(image[Polling]), DecodeDpi(image), DecodeSensor(image, ops));
+
+    /// <summary>Applies the changes to a copy of the image. Fields that do not change keep their raw bytes.</summary>
+    public static byte[] EncodeSettings(byte[] image, Changes changes, Model model, Opcodes ops)
     {
-        var count = x[14] + 1 is var c and >= 1 and <= DpiConfig.Slots ? c : DpiConfig.Slots;
-        var current = x[16] + 1 is var s && s >= 1 && s <= count ? s : 1;
+        var next = (byte[])image.Clone();
+        if (changes.PollingRateHz is { } hz)
+        {
+            next[Polling] = EncodePollingRate(hz);
+            next[Polling + 2] = model.Link == Link.Wired ? next[Polling] : next[Polling + 2];
+        }
+        if (changes.Dpi is { } dpi)
+        {
+            EncodeDpi(next, dpi.Normalized());
+        }
+        if (changes.Sensor is { } sensor)
+        {
+            EncodeSensor(next, sensor, ops);
+        }
+        return next;
+    }
+
+    private static DpiConfig DecodeDpi(byte[] image)
+    {
+        var count = image[DpiX + 14] + 1 is var c and >= 1 and <= DpiConfig.Slots ? c : DpiConfig.Slots;
+        var current = image[Stage] + 1 is var s && s >= 1 && s <= count ? s : 1;
         var stages = new DpiStage[DpiConfig.Slots];
         for (var i = 0; i < stages.Length; i++)
         {
-            var dx = (int)BinaryPrimitives.ReadUInt16LittleEndian(x[(i * 2)..]);
-            dx = dx is 0 or 0xFFFF ? 800 : dx;
-            var dy = (int)BinaryPrimitives.ReadUInt16LittleEndian(y[(i * 2)..]);
-            stages[i] = new DpiStage(i + 1, dx, dy is >= DpiConfig.MinDpi and <= DpiConfig.MaxDpi ? dy : dx);
+            var x = (int)BinaryPrimitives.ReadUInt16LittleEndian(image.AsSpan(DpiX + i * 2));
+            x = x is 0 or 0xFFFF ? 800 : x;
+            var y = (int)BinaryPrimitives.ReadUInt16LittleEndian(image.AsSpan(DpiY + i * 2));
+            stages[i] = new DpiStage(i + 1, x, y is >= DpiConfig.MinDpi and <= DpiConfig.MaxDpi ? y : x);
         }
         return new DpiConfig(count, current, stages);
     }
 
     /// <summary>Overwrites only the slots whose decoded value differs, so vendor sentinels in unchanged slots survive.</summary>
-    public static (byte[] X, byte[] Y) EncodeDpi(ReadOnlySpan<byte> rawX, ReadOnlySpan<byte> rawY, DpiConfig desired)
+    private static void EncodeDpi(byte[] image, DpiConfig desired)
     {
-        var current = DecodeDpi(rawX, rawY);
-        var x = rawX[..16].ToArray();
-        var y = rawY[..16].ToArray();
-        for (var i = 0; i < DpiConfig.Slots; i++)
+        var current = DecodeDpi(image);
+        foreach (var stage in desired.Stages.Where(stage => stage != current.Stages[stage.Index - 1]))
         {
-            if (current.Stages[i] == desired.Stages[i])
-            {
-                continue;
-            }
-            BinaryPrimitives.WriteUInt16LittleEndian(x.AsSpan(i * 2), (ushort)desired.Stages[i].X);
-            BinaryPrimitives.WriteUInt16LittleEndian(y.AsSpan(i * 2), (ushort)desired.Stages[i].Y);
+            BinaryPrimitives.WriteUInt16LittleEndian(image.AsSpan(DpiX + (stage.Index - 1) * 2), (ushort)stage.X);
+            BinaryPrimitives.WriteUInt16LittleEndian(image.AsSpan(DpiY + (stage.Index - 1) * 2), (ushort)stage.Y);
         }
-        x[14] = y[14] = (byte)(desired.StageCount - 1);
-        x[15] = y[15] = 0;
-        return (x, y);
+        image[DpiX + 14] = image[DpiY + 14] = (byte)(desired.StageCount - 1);
+        image[DpiX + 15] = image[DpiY + 15] = 0;
+        image[Stage] = (byte)(desired.CurrentStage - 1);
     }
 
     public static int DecodeDebounce(byte raw, Opcodes ops)
@@ -383,40 +433,35 @@ public static class Protocol
         ? value is >= 0 and <= 32 ? (byte)(value + 2) : throw new DeviceException(DeviceError.Invalid, $"debounce {value} ms")
         : value >= 0 && value < DebounceSteps.Length ? DebounceSteps[value].Raw : throw new DeviceException(DeviceError.Invalid, $"debounce step {value}");
 
-    /// <summary>Decodes 0x0884 (4 bytes) and 0x08C0 (8 bytes).</summary>
-    public static SensorConfig DecodeSensor(ReadOnlySpan<byte> lod, ReadOnlySpan<byte> s, Opcodes ops) => new(
-        LiftOff: Math.Clamp(lod[0] - 1, 0, 10),
-        MotionSync: lod[1] != 0,
-        PressDebounce: DecodeDebounce(s[0], ops),
-        ReleaseDebounce: DecodeDebounce(s[1], ops),
-        SleepMinutes: s[2],
-        Ripple: (s[3] & 0x01) == 0,
-        LinearCorrection: (s[3] & 0x02) == 0,
-        AngleDeg: Math.Clamp((int)(sbyte)s[4], -30, 30),
-        GlassMode: s[5] != 0,
-        LedLowPower: s[6] != 0);
+    private static SensorConfig DecodeSensor(byte[] image, Opcodes ops) => new(
+        LiftOff: Math.Clamp(image[LiftOff] - 1, 0, 10),
+        MotionSync: image[LiftOff + 1] != 0,
+        PressDebounce: DecodeDebounce(image[Sensor], ops),
+        ReleaseDebounce: DecodeDebounce(image[Sensor + 1], ops),
+        SleepMinutes: image[Sensor + 2],
+        Ripple: (image[Sensor + 3] & 0x01) == 0,
+        LinearCorrection: (image[Sensor + 3] & 0x02) == 0,
+        AngleDeg: Math.Clamp((int)(sbyte)image[Sensor + 4], -30, 30),
+        GlassMode: image[Sensor + 5] != 0,
+        LedLowPower: image[Sensor + 6] != 0);
 
-    /// <summary>Validates the whole target first, then rewrites only the fields that changed.</summary>
-    public static (byte[] Lod, byte[] Sensor) EncodeSensor(ReadOnlySpan<byte> rawLod, ReadOnlySpan<byte> rawSensor, SensorConfig desired, Opcodes ops)
+    private static void EncodeSensor(byte[] image, SensorConfig d, Opcodes ops)
     {
-        var (press, release) = ValidateSensor(desired, ops);
-        var current = DecodeSensor(rawLod, rawSensor, ops);
-        var lod = rawLod[..4].ToArray();
-        var s = rawSensor[..8].ToArray();
-        if (desired.LiftOff != current.LiftOff) { lod[0] = (byte)(desired.LiftOff + 1); }
-        if (desired.MotionSync != current.MotionSync) { lod[1] = desired.MotionSync ? (byte)1 : (byte)0; }
-        if (desired.PressDebounce != current.PressDebounce) { s[0] = press; }
-        if (desired.ReleaseDebounce != current.ReleaseDebounce) { s[1] = release; }
-        if (desired.SleepMinutes != current.SleepMinutes) { s[2] = (byte)desired.SleepMinutes; }
-        if (desired.Ripple != current.Ripple || desired.LinearCorrection != current.LinearCorrection)
-        {
-            s[3] = (byte)((desired.Ripple ? 0 : 1) | (desired.LinearCorrection ? 0 : 2));
-        }
-        if (desired.AngleDeg != current.AngleDeg) { s[4] = (byte)(sbyte)desired.AngleDeg; }
-        if (desired.GlassMode != current.GlassMode) { s[5] = desired.GlassMode ? (byte)1 : (byte)0; }
-        if (desired.LedLowPower != current.LedLowPower) { s[6] = desired.LedLowPower ? (byte)1 : (byte)0; }
-        return (lod, s);
+        var (press, release) = ValidateSensor(d, ops);
+        var c = DecodeSensor(image, ops);
+        void Put(int offset, bool changed, int value) => image[offset] = changed ? (byte)value : image[offset];
+        Put(LiftOff, d.LiftOff != c.LiftOff, d.LiftOff + 1);
+        Put(LiftOff + 1, d.MotionSync != c.MotionSync, Bit(d.MotionSync));
+        Put(Sensor, d.PressDebounce != c.PressDebounce, press);
+        Put(Sensor + 1, d.ReleaseDebounce != c.ReleaseDebounce, release);
+        Put(Sensor + 2, d.SleepMinutes != c.SleepMinutes, d.SleepMinutes);
+        Put(Sensor + 3, (d.Ripple, d.LinearCorrection) != (c.Ripple, c.LinearCorrection), (1 - Bit(d.Ripple)) | (2 - 2 * Bit(d.LinearCorrection)));
+        Put(Sensor + 4, d.AngleDeg != c.AngleDeg, (sbyte)d.AngleDeg);
+        Put(Sensor + 5, d.GlassMode != c.GlassMode, Bit(d.GlassMode));
+        Put(Sensor + 6, d.LedLowPower != c.LedLowPower, Bit(d.LedLowPower));
     }
+
+    private static int Bit(bool value) => value ? 1 : 0;
 
     public static (byte Press, byte Release) ValidateSensor(SensorConfig sensor, Opcodes ops) =>
         sensor is { LiftOff: >= 0 and <= 10, SleepMinutes: >= 2 and <= 120, AngleDeg: >= -30 and <= 30 }

@@ -77,20 +77,14 @@ public sealed class DeviceService : IDisposable
 
     public Task<Snapshot> ReadAsync() => Run(Read);
 
-    public Task<Snapshot> SetDpiAsync(long generation, DpiConfig dpi) =>
-        Run(() => Write(generation, c => c.SetDpi(dpi), s => s.Dpi == dpi.Normalized()));
+    /// <summary>Writes <paramref name="changes"/> to the mouse that <paramref name="generation"/> names.</summary>
+    public Task<Snapshot> ApplyAsync(long generation, Changes changes) => Run(() => Write(generation, changes));
 
-    public Task<Snapshot> SetPollingRateAsync(long generation, int hz) =>
-        Run(() => Write(generation, c => c.SetPollingRate(hz), s => s.PollingRateHz == hz));
-
-    public Task<Snapshot> SetSensorAsync(long generation, SensorConfig sensor) =>
-        Run(() => Write(generation, c => c.SetSensor(sensor), s => s.Sensor == sensor));
-
-    public Task<Snapshot> SetButtonsAsync(long generation, IReadOnlyList<ButtonMapping> buttons) =>
-        Run(() => Write(generation, c => c.SetButtons(buttons), s => SameButtons(s.Buttons, buttons)));
-
-    public Task<Snapshot> FactoryResetAsync(long generation) =>
-        Run(() => Write(generation, c => { c.FactoryReset(); return 1; }, _ => true));
+    public Task<Snapshot> FactoryResetAsync(long generation) => Run(() =>
+    {
+        Writable(generation).FactoryReset();
+        return Read();
+    });
 
     public Task<IReadOnlyList<Preset>> ListPresetsAsync() => Run(_presets.List);
 
@@ -103,42 +97,17 @@ public sealed class DeviceService : IDisposable
 
     public Task DeletePresetAsync(string id) => Run(() => { _presets.Delete(id); return true; });
 
+    /// <summary>Old presets may list only the active DPI stages; the other slots keep the mouse's values.</summary>
     public Task<Snapshot> ApplyPresetAsync(long generation, string id) => Run(() =>
     {
         var preset = _presets.Get(id);
         var current = _snapshot ?? Read();
-        var dpi = preset.ToDpi(current.Dpi).Normalized();
-        var sensor = preset.ToSensor();
-        var buttons = preset.ToButtons();
-        var rate = Math.Min(preset.PollingHz, current.Model.MaxRateHz);
-        // Validate every step before the first write so a bad preset cannot be half applied.
         if (preset.ProtocolGen != 0 && preset.ProtocolGen != current.Opcodes.Gen)
         {
             throw new DeviceException(DeviceError.Invalid, "preset is for another hardware generation");
         }
-        Protocol.ValidateSensor(sensor, current.Opcodes);
-        if (buttons is not null) { Protocol.ValidateButtons(buttons); }
-        if (rate > 0) { Protocol.EncodePollingRate(rate); }
-        return Write(generation, client =>
-        {
-            var steps = new List<Func<int>> { () => client.SetDpi(dpi), () => client.SetSensor(sensor) };
-            if (rate > 0) { steps.Insert(0, () => client.SetPollingRate(rate)); }
-            if (buttons is not null) { steps.Add(() => client.SetButtons(buttons)); }
-            var written = 0;
-            foreach (var step in steps)
-            {
-                try
-                {
-                    written += step();
-                }
-                catch (DeviceException ex) when (written > 0 && ex.Error != DeviceError.Partial)
-                {
-                    throw new DeviceException(DeviceError.Partial, ex.Message);
-                }
-            }
-            return written;
-        }, s => (rate <= 0 || s.PollingRateHz == rate) && s.Dpi == dpi && s.Sensor == sensor &&
-                (buttons is null || SameButtons(s.Buttons, buttons)));
+        var rate = Math.Min(preset.PollingHz, current.Model.MaxRateHz);
+        return Write(generation, new Changes(rate > 0 ? rate : null, preset.ToDpi(current.Dpi), preset.ToSensor(), preset.ToButtons()));
     });
 
     public Task<Snapshot> SetDemoAsync(bool demo) => Run(() =>
@@ -375,28 +344,33 @@ public sealed class DeviceService : IDisposable
         }
     }
 
-    private Snapshot Write(long generation, Func<MouseClient, int> write, Func<Snapshot, bool> applied)
+    private MouseClient Writable(long generation)
     {
         var client = Client;
         if (_state.Mode == PollingMode.Passive)
         {
             throw new DeviceException(DeviceError.Locked);
         }
-        if (generation != _generation)
-        {
-            throw new DeviceException(DeviceError.DeviceChanged);
-        }
-        write(client);
+        return generation == _generation ? client : throw new DeviceException(DeviceError.DeviceChanged);
+    }
+
+    /// <summary>Writes, then re-reads only what changed and proves the device took it.</summary>
+    private Snapshot Write(long generation, Changes changes)
+    {
+        var client = Writable(generation);
+        client.Apply(changes);
         Snapshot after;
         try
         {
-            after = Remember(client.ReadSnapshot(_generation));
+            after = Remember(_snapshot is { } before && before.Generation == _generation
+                ? client.Reread(before, changes)
+                : client.ReadSnapshot(_generation));
         }
         catch (DeviceException ex)
         {
             throw new DeviceException(DeviceError.VerifyFailed, ex.Message);
         }
-        return applied(after) ? after : throw new DeviceException(DeviceError.VerifyFailed);
+        return changes.IsAppliedTo(after) ? after : throw new DeviceException(DeviceError.VerifyFailed);
     }
 
     private Snapshot Remember(Snapshot snapshot)
@@ -432,9 +406,6 @@ public sealed class DeviceService : IDisposable
             throw new DeviceException(DeviceError.Updating);
         }
     }
-
-    private static bool SameButtons(IReadOnlyList<ButtonMapping> actual, IReadOnlyList<ButtonMapping> expected) =>
-        expected.All(e => actual.Any(a => a.Slot.Id == e.Slot.Id && a.Action == e.Action));
 
     // Only "low_freq" is remembered: a restart must never silently leave the mouse in 0-TX.
     private PollingMode LoadMode()

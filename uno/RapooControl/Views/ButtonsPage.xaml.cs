@@ -93,7 +93,7 @@ public sealed partial class ButtonsPage : Page, IConfigPageActions
         : Task.CompletedTask;
 
     public Task ApplyAsync() => CanApply && _saved is { } saved
-        ? Feedback.RunAsync(async () => Show(await ViewModel.Device.SetButtonsAsync(saved.Generation, Assignments.Select(a => new ButtonMapping(a.Slot, a.Action)).ToArray())), PageFeedback.Applied)
+        ? Feedback.RunAsync(async () => Show(await ViewModel.Device.ApplyAsync(saved.Generation, new Changes(Buttons: [.. Assignments.Select(a => new ButtonMapping(a.Slot, a.Action))]))), PageFeedback.Applied)
         : Task.CompletedTask;
 
     private void Show(Snapshot snapshot)
@@ -160,11 +160,7 @@ public sealed partial class ButtonsPage : Page, IConfigPageActions
             DisplayMemberPath = nameof(Choice.Label),
             SelectedItem = choices.FirstOrDefault(choice => choice.Type == current.Type),
         };
-        var keyList = Protocol.Keys.Select(k => new Key(k.Code, k.Name)).Prepend(new Key(0, loc.T("なし（修飾キーのみ）"))).ToList();
-        if (current.Key != 0 && keyList.All(k => k.Code != current.Key))
-        {
-            keyList.Add(new Key(current.Key, Protocol.KeyName(current.Key)));
-        }
+        var keyList = KeyChoices(current);
         var keys = new ComboBox
         {
             Header = "キー",
@@ -212,11 +208,21 @@ public sealed partial class ButtonsPage : Page, IConfigPageActions
         {
             return;
         }
-        SetDraft(assignment.Slot, choice.Type == "keyboard"
-            ? ButtonAction.Keyboard(Chosen(), (keys.SelectedItem as Key)?.Code ?? 0)
-            : ButtonAction.Of(choice.Type));
+        SetDraft(assignment.Slot, choice.Type == "keyboard" ? ButtonAction.Keyboard(Chosen(), ((Key)keys.SelectedItem).Code) : ButtonAction.Of(choice.Type));
         Feedback.Message = _draft.Count == 0 ? PageFeedback.NoChanges : string.Empty;
         ShowDraft();
+    }
+
+    /// <summary>"None" first, then every known key, plus the current key if the table lacks it.</summary>
+    private static List<Key> KeyChoices(ButtonAction current)
+    {
+        var keys = Protocol.Keys.Select(k => new Key(k.Code, k.Name))
+            .Prepend(new Key(0, LocalizationService.Instance.T("なし（修飾キーのみ）"))).ToList();
+        if (keys.All(k => k.Code != current.Key))
+        {
+            keys.Add(new Key(current.Key, Protocol.KeyName(current.Key)));
+        }
+        return keys;
     }
 
     private void UpdateControls()

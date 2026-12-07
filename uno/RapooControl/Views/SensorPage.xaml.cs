@@ -9,7 +9,7 @@ namespace RapooControl.Views;
 
 public sealed partial class SensorPage : Page, IConfigPageActions
 {
-    public sealed record Option(int Value, string Label);
+    public sealed record Choice(int Value, string Label);
 
     private Snapshot? _saved;
     private MainViewModel ViewModel => App.Instance.ViewModel;
@@ -80,16 +80,16 @@ public sealed partial class SensorPage : Page, IConfigPageActions
         : Task.CompletedTask;
 
     public Task ApplyAsync() => CanApply && _saved is { } saved
-        ? Feedback.RunAsync(async () => Show(await ViewModel.Device.SetSensorAsync(saved.Generation, Draft())), PageFeedback.Applied)
+        ? Feedback.RunAsync(async () => Show(await ViewModel.Device.ApplyAsync(saved.Generation, new Changes(Sensor: Draft()))), PageFeedback.Applied)
         : Task.CompletedTask;
 
     private void Show(Snapshot snapshot)
     {
         var sensor = snapshot.Sensor;
         var debounce = snapshot.Opcodes.Gen == 2
-            ? Enumerable.Range(0, 33).Select(ms => new Option(ms, $"{ms} ms")).ToArray()
-            : Protocol.DebounceSteps.Select((step, index) => new Option(index, step.Label)).ToArray();
-        Select(LiftOff, Enumerable.Range(0, 11).Select(level => new Option(level, $"{1 + level / 10.0:F1} mm")).ToArray(), sensor.LiftOff);
+            ? Enumerable.Range(0, 33).Select(ms => new Choice(ms, $"{ms} ms")).ToArray()
+            : Protocol.DebounceSteps.Select((step, index) => new Choice(index, step.Label)).ToArray();
+        Select(LiftOff, Enumerable.Range(0, 11).Select(level => new Choice(level, $"{1 + level / 10.0:F1} mm")).ToArray(), sensor.LiftOff);
         Select(PressDebounce, debounce, sensor.PressDebounce);
         Select(ReleaseDebounce, debounce, sensor.ReleaseDebounce);
         Angle.Value = sensor.AngleDeg;
@@ -103,7 +103,7 @@ public sealed partial class SensorPage : Page, IConfigPageActions
         UpdateControls();
     }
 
-    private static void Select(ComboBox control, IReadOnlyList<Option> options, int value)
+    private static void Select(ComboBox control, IReadOnlyList<Choice> options, int value)
     {
         control.ItemsSource = options;
         control.SelectedItem = options.FirstOrDefault(option => option.Value == value);
@@ -112,7 +112,7 @@ public sealed partial class SensorPage : Page, IConfigPageActions
     private SensorConfig Draft()
     {
         var saved = _saved!.Sensor;
-        static int Pick(ComboBox box, int fallback) => box.SelectedItem is Option option ? option.Value : fallback;
+        static int Pick(ComboBox box, int fallback) => box.SelectedItem is Choice option ? option.Value : fallback;
         static int Number(NumberBox box, int fallback) => double.IsNaN(box.Value) ? fallback : (int)Math.Round(box.Value);
         return new SensorConfig(
             Pick(LiftOff, saved.LiftOff), MotionSync.IsOn, Pick(PressDebounce, saved.PressDebounce),

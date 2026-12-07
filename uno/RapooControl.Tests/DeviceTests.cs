@@ -3,6 +3,13 @@ using RapooControl.Device;
 
 namespace RapooControl.Tests;
 
+internal static class ChangesSyntax
+{
+    public static Task<Snapshot> ApplyAsync(this DeviceService service, long generation, int? PollingRateHz = null,
+        DpiConfig? Dpi = null, SensorConfig? Sensor = null, IReadOnlyList<ButtonMapping>? Buttons = null) =>
+        service.ApplyAsync(generation, new Changes(PollingRateHz, Dpi, Sensor, Buttons));
+}
+
 [TestFixture]
 public sealed class ProtocolTests
 {
@@ -17,11 +24,32 @@ public sealed class ProtocolTests
         0xFF, 0xFF, 0xFF, 0xFF, 0x07, 0x00, 0x00, 0x00,
     ];
 
+    private static byte[] Image(byte[] lod, byte[] sensor)
+    {
+        var image = new byte[Protocol.ImageLength];
+        new byte[] { 0x01, 0x00, 0x01, 0xFF }.CopyTo(image, 0x00);
+        lod.CopyTo(image, 0x04);
+        sensor.CopyTo(image, 0x40);
+        for (var i = 0; i < 7; i++)
+        {
+            var dpi = (ushort)(i < 4 ? 400 * (i + 1) : 0xFFFF);
+            BinaryPrimitives.WriteUInt16LittleEndian(image.AsSpan(0x08 + i * 2), dpi);
+            BinaryPrimitives.WriteUInt16LittleEndian(image.AsSpan(0x48 + i * 2), dpi);
+        }
+        (image[0x08 + 14], image[0x48 + 14], image[0x18]) = (3, 3, 1);
+        return image;
+    }
+
     [Test]
     public void LiveDump_Decodes()
     {
-        Assert.That(Protocol.DecodeSensor(LiveLod, LiveSensor, Opcodes.GenA),
-            Is.EqualTo(new SensorConfig(1, false, 3, 3, 10, false, false, 0, false, true)));
+        var (rate, dpi, sensor) = Protocol.DecodeSettings(Image(LiveLod, LiveSensor), Opcodes.GenA);
+        Assert.Multiple(() =>
+        {
+            Assert.That(rate, Is.EqualTo(1000));
+            Assert.That((dpi.StageCount, dpi.CurrentStage, dpi.Stages[5]), Is.EqualTo((4, 2, new DpiStage(6, 800, 800))));
+            Assert.That(sensor, Is.EqualTo(new SensorConfig(1, false, 3, 3, 10, false, false, 0, false, true)));
+        });
         var types = Protocol.DecodeButtons(LiveButtons).ToDictionary(m => m.Slot.Id, m => m.Action.Type);
         Assert.That(types, Is.EquivalentTo(new Dictionary<int, string>
         {
@@ -31,45 +59,35 @@ public sealed class ProtocolTests
     }
 
     [Test]
-    public void SensorEncode_RewritesOnlyChangedFieldsAndValidatesFirst()
+    public void Encode_RewritesOnlyChangedFieldsAndKeepsSentinels()
     {
-        var sensor = (byte[])LiveSensor.Clone();
-        sensor[7] = 0x5A; // unknown vendor byte
-        var current = Protocol.DecodeSensor(LiveLod, sensor, Opcodes.GenA);
-        var (lod, next) = Protocol.EncodeSensor(LiveLod, sensor, current with { SleepMinutes = 30, Ripple = true }, Opcodes.GenA);
+        var sensorBytes = (byte[])LiveSensor.Clone();
+        sensorBytes[7] = 0x5A; // unknown vendor byte
+        var image = Image(LiveLod, sensorBytes);
+        var (_, dpi, sensor) = Protocol.DecodeSettings(image, Opcodes.GenA);
+        var model = Model.All[1];
+
+        var next = Protocol.EncodeSettings(image, new Changes(Sensor: sensor with { SleepMinutes = 30, Ripple = true }), model, Opcodes.GenA);
+        Assert.That(next[0x40..0x48], Is.EqualTo(new byte[] { 0x08, 0x08, 30, 0x02, 0x00, 0x00, 0x01, 0x5A }));
+        Assert.That(next.Where((b, i) => i is < 0x40 or >= 0x48), Is.EqualTo(image.Where((b, i) => i is < 0x40 or >= 0x48)));
+
+        var desired = dpi with { Stages = dpi.Stages.Select(s => s.Index == 1 ? s with { X = 1234 } : s).ToArray() };
+        next = Protocol.EncodeSettings(image, new Changes(Dpi: desired), model, Opcodes.GenA);
         Assert.Multiple(() =>
         {
-            Assert.That(lod, Is.EqualTo(LiveLod));
-            Assert.That(next, Is.EqualTo(new byte[] { 0x08, 0x08, 30, 0x02, 0x00, 0x00, 0x01, 0x5A }));
-            Assert.That(() => Protocol.EncodeSensor(LiveLod, sensor, current with { SleepMinutes = 0 }, Opcodes.GenA),
-                Throws.TypeOf<DeviceException>().With.Property(nameof(DeviceException.Error)).EqualTo(DeviceError.Invalid));
-            Assert.That(() => Protocol.EncodeSensor(LiveLod, sensor, current with { PressDebounce = 7 }, Opcodes.GenA), Throws.TypeOf<DeviceException>());
-            Assert.That(Protocol.EncodeDebounce(32, Opcodes.GenB), Is.EqualTo(34));
+            Assert.That(BinaryPrimitives.ReadUInt16LittleEndian(next.AsSpan(0x08)), Is.EqualTo(1250));
+            Assert.That(next[0x10..0x16], Is.All.EqualTo(0xFF), "hidden sentinel slots must survive");
+            Assert.That(next[0x50..0x56], Is.All.EqualTo(0xFF));
+            Assert.That(Protocol.DecodeSettings(next, Opcodes.GenA).Dpi, Is.EqualTo(desired.Normalized()));
         });
-    }
 
-    [Test]
-    public void DpiEncode_KeepsUnchangedSentinelSlots()
-    {
-        var x = new byte[24];
-        var y = new byte[24];
-        for (var i = 0; i < 7; i++)
-        {
-            BinaryPrimitives.WriteUInt16LittleEndian(x.AsSpan(i * 2), (ushort)(i < 4 ? 400 * (i + 1) : 0xFFFF));
-            BinaryPrimitives.WriteUInt16LittleEndian(y.AsSpan(i * 2), (ushort)(i < 4 ? 400 * (i + 1) : 0xFFFF));
-        }
-        (x[14], x[16]) = (3, 1);
-        var current = Protocol.DecodeDpi(x, y);
-        Assert.That(current.Stages[5], Is.EqualTo(new DpiStage(6, 800, 800)));
-
-        var desired = (current with { Stages = current.Stages.Select(s => s.Index == 1 ? s with { X = 1234 } : s).ToArray() }).Normalized();
-        var (nextX, nextY) = Protocol.EncodeDpi(x, y, desired);
         Assert.Multiple(() =>
         {
-            Assert.That(BinaryPrimitives.ReadUInt16LittleEndian(nextX), Is.EqualTo(1250));
-            Assert.That(nextX[8..14], Is.All.EqualTo(0xFF), "hidden sentinel slots must survive");
-            Assert.That(nextY[8..14], Is.All.EqualTo(0xFF));
-            Assert.That(Protocol.DecodeDpi([.. nextX, .. x[16..]], nextY), Is.EqualTo(desired));
+            Assert.That(() => new Changes(Sensor: sensor with { SleepMinutes = 0 }).Validate(model, Opcodes.GenA),
+                Throws.TypeOf<DeviceException>().With.Property(nameof(DeviceException.Error)).EqualTo(DeviceError.Invalid));
+            Assert.That(() => new Changes(Sensor: sensor with { PressDebounce = 7 }).Validate(model, Opcodes.GenA), Throws.TypeOf<DeviceException>());
+            Assert.That(() => new Changes(PollingRateHz: 4000).Validate(Model.All[0], Opcodes.GenA), Throws.TypeOf<DeviceException>(), "wired tops out at 1000 Hz");
+            Assert.That(Protocol.EncodeDebounce(32, Opcodes.GenB), Is.EqualTo(34));
         });
     }
 
@@ -152,18 +170,18 @@ public sealed class DeviceServiceTests
         using var service = Start(mouse);
         var snapshot = await Connected(service);
 
-        var after = await service.SetSensorAsync(snapshot.Generation, snapshot.Sensor with { AngleDeg = -12, GlassMode = true });
+        var after = await service.ApplyAsync(snapshot.Generation, Sensor: snapshot.Sensor with { AngleDeg = -12, GlassMode = true });
         Assert.That(after.Sensor, Is.EqualTo(snapshot.Sensor with { AngleDeg = -12, GlassMode = true }));
-        after = await service.SetDpiAsync(snapshot.Generation, snapshot.Dpi with { StageCount = 3, CurrentStage = 2 });
+        after = await service.ApplyAsync(snapshot.Generation, Dpi: snapshot.Dpi with { StageCount = 3, CurrentStage = 2 });
         Assert.That((after.Dpi.StageCount, after.Dpi.CurrentStage), Is.EqualTo((3, 2)));
-        after = await service.SetPollingRateAsync(snapshot.Generation, 4000);
+        after = await service.ApplyAsync(snapshot.Generation, PollingRateHz: 4000);
         Assert.That(after.PollingRateHz, Is.EqualTo(4000));
 
-        var stale = Assert.ThrowsAsync<DeviceException>(() => service.SetPollingRateAsync(snapshot.Generation + 1, 500));
+        var stale = Assert.ThrowsAsync<DeviceException>(() => service.ApplyAsync(snapshot.Generation + 1, PollingRateHz: 500));
         Assert.That(stale!.Error, Is.EqualTo(DeviceError.DeviceChanged));
 
         await service.SetModeAsync(PollingMode.Passive);
-        var locked = Assert.ThrowsAsync<DeviceException>(() => service.SetPollingRateAsync(service.Cached?.Generation ?? 0, 500));
+        var locked = Assert.ThrowsAsync<DeviceException>(() => service.ApplyAsync(service.Cached?.Generation ?? 0, PollingRateHz: 500));
         Assert.That(locked!.Error, Is.EqualTo(DeviceError.Locked));
     }
 
@@ -181,7 +199,7 @@ public sealed class DeviceServiceTests
             1 => m with { Action = ButtonAction.Of("left_click") },
             _ => m,
         }).ToArray();
-        var after = await service.SetButtonsAsync(snapshot.Generation, swapped);
+        var after = await service.ApplyAsync(snapshot.Generation, Buttons: swapped);
         Assert.Multiple(() =>
         {
             Assert.That(after.Buttons.First(m => m.Slot.Id == 1).Action.IsLeftClick, Is.True);
@@ -189,7 +207,7 @@ public sealed class DeviceServiceTests
         });
 
         var noLeft = after.Buttons.Select(m => m.Action.IsLeftClick ? m with { Action = ButtonAction.Of("disabled") } : m).ToArray();
-        var error = Assert.ThrowsAsync<DeviceException>(() => service.SetButtonsAsync(after.Generation, noLeft));
+        var error = Assert.ThrowsAsync<DeviceException>(() => service.ApplyAsync(after.Generation, Buttons: noLeft));
         Assert.That(error!.Error, Is.EqualTo(DeviceError.MissingLeftClick));
     }
 
@@ -202,7 +220,7 @@ public sealed class DeviceServiceTests
         var writes = 0;
         mouse.OnCommand = frame => frame[2] != Opcodes.GenA.Write || ++writes < 0;
 
-        var error = Assert.ThrowsAsync<DeviceException>(() => service.SetPollingRateAsync(snapshot.Generation, 500));
+        var error = Assert.ThrowsAsync<DeviceException>(() => service.ApplyAsync(snapshot.Generation, PollingRateHz: 500));
         Assert.Multiple(() =>
         {
             Assert.That(error!.Error, Is.EqualTo(DeviceError.ResultUnknown));
@@ -220,7 +238,7 @@ public sealed class DeviceServiceTests
         mouse.OnCommand = frame => frame[2] != Opcodes.GenA.Write || ++writes < 2;
 
         var error = Assert.ThrowsAsync<DeviceException>(() =>
-            service.SetSensorAsync(snapshot.Generation, snapshot.Sensor with { LiftOff = 5, SleepMinutes = 60 }));
+            service.ApplyAsync(snapshot.Generation, Sensor: snapshot.Sensor with { LiftOff = 5, SleepMinutes = 60 }));
         Assert.That(error!.Error, Is.EqualTo(DeviceError.Partial));
     }
 
@@ -246,7 +264,7 @@ public sealed class DeviceServiceTests
         var snapshot = await Connected(service);
 
         var saved = await service.SavePresetAsync("fps", null);
-        await service.SetSensorAsync(snapshot.Generation, snapshot.Sensor with { SleepMinutes = 99 });
+        await service.ApplyAsync(snapshot.Generation, Sensor: snapshot.Sensor with { SleepMinutes = 99 });
         var restored = await service.ApplyPresetAsync(snapshot.Generation, saved.Id);
         Assert.That(restored.Sensor, Is.EqualTo(snapshot.Sensor));
 
