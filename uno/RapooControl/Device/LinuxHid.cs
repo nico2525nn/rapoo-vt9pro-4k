@@ -16,6 +16,8 @@ internal sealed class LinuxHid : IHidProvider
     private const short PollIn = 0x0001;
     private const int Eacces = 13;
     private const int Ebusy = 16;
+    private const int LockExclusive = 2;
+    private const int LockNonBlocking = 4;
 
     public IReadOnlyList<HidInfo> Enumerate()
     {
@@ -69,12 +71,20 @@ internal sealed class LinuxHid : IHidProvider
         return -1;
     }
 
+    /// <summary>A writable open takes an exclusive flock on the hidraw node, as earlier releases did.</summary>
     public IHidDevice Open(HidInfo info, bool write)
     {
         var fd = open(System.Text.Encoding.UTF8.GetBytes(info.Path + "\0"), (write ? ReadWrite : ReadOnly) | NonBlocking | CloseOnExec);
-        return fd >= 0
-            ? new Device(fd)
-            : throw Failure(Marshal.GetLastPInvokeError(), $"open {info.Path}");
+        if (fd < 0)
+        {
+            throw Failure(Marshal.GetLastPInvokeError(), $"open {info.Path}");
+        }
+        if (write && flock(fd, LockExclusive | LockNonBlocking) < 0)
+        {
+            _ = close(fd);
+            throw new DeviceException(DeviceError.Busy, "another program owns the command channel");
+        }
+        return new Device(fd);
     }
 
     private static DeviceException Failure(int errno, string what) => new(errno switch
@@ -144,6 +154,9 @@ internal sealed class LinuxHid : IHidProvider
 
     [DllImport("libc", SetLastError = true)]
     private static extern int close(int fd);
+
+    [DllImport("libc", SetLastError = true)]
+    private static extern int flock(int fd, int operation);
 
     [DllImport("libc", SetLastError = true)]
     private static extern int ioctl(int fd, nuint request, byte[] buffer);

@@ -58,6 +58,10 @@ internal sealed partial class WindowsHid : IHidProvider
     {
         var devInfo = new DevInfoData { Size = Marshal.SizeOf<DevInfoData>() };
         SetupDiGetDeviceInterfaceDetailW(set, ref iface, IntPtr.Zero, 0, out var size, ref devInfo);
+        if (size < 8)
+        {
+            return null; // unplugged while enumerating
+        }
         var detail = Marshal.AllocHGlobal(size);
         try
         {
@@ -86,9 +90,9 @@ internal sealed partial class WindowsHid : IHidProvider
             var caps = new byte[64];
             var status = HidP_GetCaps(preparsed, caps);
             HidD_FreePreparsedData(preparsed);
-            if (status != HidpStatusSuccess)
+            if (status != HidpStatusSuccess || Read16(caps, 2) < 0xFF00)
             {
-                return null;
+                return null; // only vendor collections; Windows owns the mouse and keyboard ones
             }
 
             var container = new byte[16];
@@ -105,8 +109,22 @@ internal sealed partial class WindowsHid : IHidProvider
 
     private static ushort Read16(byte[] buffer, int offset) => BinaryPrimitives.ReadUInt16LittleEndian(buffer.AsSpan(offset));
 
+    /// <summary>
+    /// A writable open takes a named mutex per product, shared with earlier releases, so two programs never
+    /// interleave command reports. The handle is the lease; closing it releases the mouse.
+    /// </summary>
     public IHidDevice Open(HidInfo info, bool write)
     {
+        Mutex? lease = null;
+        if (write)
+        {
+            lease = new Mutex(false, $@"Local\RapooVT9Pro4K_{Protocol.VendorId:X4}_{info.ProductId:X4}", out var created);
+            if (!created)
+            {
+                lease.Dispose();
+                throw new DeviceException(DeviceError.Busy, "another program owns the command channel");
+            }
+        }
         // Command handles are synchronous like RapooGameDev; the report handle is overlapped so reads can time out.
         var handle = CreateFileW(info.Path, write ? GenericRead | GenericWrite : GenericRead, ShareReadWrite,
             IntPtr.Zero, OpenExisting, write ? 0 : FlagOverlapped, IntPtr.Zero);
@@ -114,6 +132,7 @@ internal sealed partial class WindowsHid : IHidProvider
         {
             var error = Marshal.GetLastPInvokeError();
             handle.Dispose();
+            lease?.Dispose();
             throw new DeviceException(error switch
             {
                 ErrorSharingViolation => DeviceError.Busy,
@@ -121,12 +140,12 @@ internal sealed partial class WindowsHid : IHidProvider
                 _ => DeviceError.Io,
             }, new Win32Exception(error).Message);
         }
-        return new Device(handle, info, write);
+        return new Device(handle, info, lease);
     }
 
-    private sealed class Device(SafeFileHandle handle, HidInfo info, bool write) : IHidDevice
+    private sealed class Device(SafeFileHandle handle, HidInfo info, Mutex? lease) : IHidDevice
     {
-        private readonly FileStream? _reports = write ? null : new FileStream(handle, FileAccess.Read, 0, isAsync: true);
+        private readonly FileStream? _reports = lease is null ? new FileStream(handle, FileAccess.Read, 0, isAsync: true) : null;
 
         public void SetOutputReport(byte[] data)
         {
@@ -167,6 +186,7 @@ internal sealed partial class WindowsHid : IHidProvider
         {
             _reports?.Dispose();
             handle.Dispose();
+            lease?.Dispose();
         }
     }
 

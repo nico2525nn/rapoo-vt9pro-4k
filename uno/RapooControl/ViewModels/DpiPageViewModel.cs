@@ -11,7 +11,7 @@ public sealed class DpiPageViewModel : ObservableObject
     private Snapshot? _saved;
     private int _stageCount = 4;
     private int _currentStage = 2;
-    private int _pollingRateHz = 1000;
+    private int? _chosenRate; // only a rate the user picked is ever written
     private bool _isBusy;
 
     public DpiPageViewModel(MainViewModel shell)
@@ -65,16 +65,18 @@ public sealed class DpiPageViewModel : ObservableObject
         }
     }
 
-    public int PollingRateHz => Rates.Contains(_pollingRateHz) ? _pollingRateHz : Rates[^1];
+    /// <summary>What the list shows: the user's pick, else the mouse's rate clamped to this connection.</summary>
+    public int PollingRateHz => _chosenRate ?? Rates.LastOrDefault(rate => rate <= (_saved?.PollingRateHz ?? 1000), Rates[0]);
 
     public int PollingRateIndex
     {
         get => Array.IndexOf(Rates, PollingRateHz);
         set
         {
-            if (value >= 0 && value < Rates.Length && SetProperty(ref _pollingRateHz, Rates[value], nameof(PollingRateHz)))
+            if (value >= 0 && value < Rates.Length && value != PollingRateIndex)
             {
-                Notify(nameof(PollingRateIndex), nameof(IsDirty));
+                _chosenRate = Rates[value];
+                Notify(nameof(PollingRateHz), nameof(PollingRateIndex), nameof(IsDirty));
             }
         }
     }
@@ -95,7 +97,7 @@ public sealed class DpiPageViewModel : ObservableObject
 
     public bool CanEdit => HasConfiguration && _shell.CanConfigureDevice && !_isBusy;
 
-    public bool IsDirty => _saved is { } saved && (Draft() != saved.Dpi || PollingRateHz != saved.PollingRateHz);
+    public bool IsDirty => _saved is { } saved && (Draft() != saved.Dpi || (_chosenRate is { } rate && rate != saved.PollingRateHz));
 
     public void Load(Snapshot snapshot)
     {
@@ -107,7 +109,7 @@ public sealed class DpiPageViewModel : ObservableObject
         _saved = snapshot;
         SetStageCount(snapshot.Dpi.StageCount);
         _currentStage = snapshot.Dpi.CurrentStage;
-        _pollingRateHz = snapshot.PollingRateHz;
+        _chosenRate = null;
         Notify(nameof(CurrentStage), nameof(CurrentStageIndex), nameof(PollingRateOptions), nameof(PollingRateHz),
             nameof(PollingRateIndex), nameof(HasConfiguration), nameof(CanEdit), nameof(IsDirty));
     }
@@ -120,7 +122,7 @@ public sealed class DpiPageViewModel : ObservableObject
         }
         var dpi = Draft();
         Load(await _shell.Device.ApplyAsync(saved.Generation, new Changes(
-            PollingRateHz: PollingRateHz != saved.PollingRateHz ? PollingRateHz : null,
+            PollingRateHz: _chosenRate is { } rate && rate != saved.PollingRateHz ? rate : null,
             Dpi: dpi != saved.Dpi ? dpi : null)));
     }
 

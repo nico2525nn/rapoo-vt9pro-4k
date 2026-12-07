@@ -72,8 +72,7 @@ public sealed class MouseClient : IDisposable
             try
             {
                 command = passive ? null : provider.Open(endpoint.Command, write: true);
-                var report = endpoint.Report is { } info ? provider.Open(info, write: false) : null;
-                return new MouseClient(endpoint, command, report, fast, onNotification, onReadFailed);
+                return new MouseClient(endpoint, command, OpenReport(provider, endpoint, required: passive), fast, onNotification, onReadFailed);
             }
             catch (DeviceException ex)
             {
@@ -82,6 +81,19 @@ public sealed class MouseClient : IDisposable
             }
         }
         throw failure ?? new DeviceException(ambiguous ? DeviceError.Ambiguous : DeviceError.NotFound);
+    }
+
+    /// <summary>Notifications are optional unless they are all 0-TX has.</summary>
+    private static IHidDevice? OpenReport(IHidProvider provider, Endpoint endpoint, bool required)
+    {
+        try
+        {
+            return endpoint.Report is { } info ? provider.Open(info, write: false) : null;
+        }
+        catch (DeviceException) when (!required)
+        {
+            return null;
+        }
     }
 
     public bool IsPresentIn(IReadOnlyList<HidInfo> infos)
@@ -141,9 +153,7 @@ public sealed class MouseClient : IDisposable
     public Snapshot ReadSnapshot(long generation)
     {
         var battery = ReadBattery() ?? throw new DeviceException(DeviceError.Asleep);
-        _firmware ??= Version(Model.Target, Opcodes.Mouse) is { } mouse
-            ? new Firmware(mouse, Model.Link == Link.Wireless ? Version(0xFF, Opcodes.Dongle) : null)
-            : null;
+        _firmware ??= new Firmware(Version(Model.Target, Opcodes.Mouse), Model.Link == Link.Wireless ? Version(0xFF, Opcodes.Dongle) : null);
         var (rate, dpi, sensor) = Protocol.DecodeSettings(ReadImage(), Opcodes);
         return new Snapshot(generation, Model, Opcodes, battery, _firmware, rate, dpi, sensor, Protocol.DecodeButtons(ReadButtonTable()));
     }
@@ -158,10 +168,18 @@ public sealed class MouseClient : IDisposable
         return before with { PollingRateHz = rate, Dpi = dpi, Sensor = sensor, Buttons = buttons };
     }
 
+    /// <summary>Best effort: the Gen-A dongle does not answer its version query at all.</summary>
     private string? Version(byte target, byte opcode)
     {
-        var response = Exchange(Protocol.Frame(target, opcode, []), write: false);
-        return response[0] == Protocol.StatusOk ? Protocol.ParseFirmware(response) : null;
+        try
+        {
+            var response = Exchange(Protocol.Frame(target, opcode, []), write: false);
+            return response[0] == Protocol.StatusOk ? Protocol.ParseFirmware(response) : null;
+        }
+        catch (DeviceException)
+        {
+            return null;
+        }
     }
 
     /// <summary>Reads a range in the largest chunks the firmware is known to answer.</summary>
@@ -241,7 +259,7 @@ public sealed class MouseClient : IDisposable
             }
             catch (DeviceException ex) when (written > 0)
             {
-                throw new DeviceException(DeviceError.Partial, ex.Message);
+                throw new DeviceException(DeviceError.Partial, ex.Error.ToString());
             }
         }
         return written;
@@ -269,7 +287,8 @@ public sealed class MouseClient : IDisposable
                 last = ex;
                 continue;
             }
-            Pace();
+            _lastExchange = Stopwatch.GetTimestamp();
+            Pace(); // the full step delay after the send, as the official tool waits
             if (AwaitReply(device, write, out last) is { } response)
             {
                 return response;

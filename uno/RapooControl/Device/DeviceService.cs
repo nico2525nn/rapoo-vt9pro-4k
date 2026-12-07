@@ -101,13 +101,13 @@ public sealed class DeviceService : IDisposable
     public Task<Snapshot> ApplyPresetAsync(long generation, string id) => Run(() =>
     {
         var preset = _presets.Get(id);
-        var current = _snapshot ?? Read();
+        var current = Read(); // presets fill gaps from the mouse, so never from a cache
         if (preset.ProtocolGen != 0 && preset.ProtocolGen != current.Opcodes.Gen)
         {
             throw new DeviceException(DeviceError.Invalid, "preset is for another hardware generation");
         }
         var rate = Math.Min(preset.PollingHz, current.Model.MaxRateHz);
-        return Write(generation, new Changes(rate > 0 ? rate : null, preset.ToDpi(current.Dpi), preset.ToSensor(), preset.ToButtons()));
+        return Write(generation, new Changes(rate > 0 ? rate : null, preset.ToDpi(current.Dpi), preset.ToSensor(current.Sensor), preset.ToButtons()));
     });
 
     public Task<Snapshot> SetDemoAsync(bool demo) => Run(() =>
@@ -146,10 +146,13 @@ public sealed class DeviceService : IDisposable
         return true;
     });
 
-    public void Dispose()
+    public void Dispose() => Stop();
+
+    /// <summary>False if the device thread is still stuck in a HID call after five seconds.</summary>
+    public bool Stop()
     {
         _jobs.CompleteAdding();
-        _thread.Join(TimeSpan.FromSeconds(5));
+        return _thread.Join(TimeSpan.FromSeconds(5));
     }
 
     // ---- device thread ----
@@ -183,8 +186,9 @@ public sealed class DeviceService : IDisposable
                 }
                 Tick(DateTime.UtcNow);
             }
-            catch (Exception ex) when (ex is DeviceException or IOException or UnauthorizedAccessException)
+            catch (Exception ex) when (ex is not OutOfMemoryException)
             {
+                // Any failure (a short reply, an OS error while enumerating) drops the connection; the probe retries.
                 Close(new Connection.Searching((ex as DeviceException)?.Error ?? DeviceError.Io));
             }
         }
@@ -358,19 +362,21 @@ public sealed class DeviceService : IDisposable
     private Snapshot Write(long generation, Changes changes)
     {
         var client = Writable(generation);
+        var before = _snapshot;
+        _snapshot = null; // until the read-back succeeds nothing cached describes the mouse
         client.Apply(changes);
         Snapshot after;
         try
         {
-            after = Remember(_snapshot is { } before && before.Generation == _generation
+            after = before is not null && before.Generation == _generation
                 ? client.Reread(before, changes)
-                : client.ReadSnapshot(_generation));
+                : client.ReadSnapshot(_generation);
         }
         catch (DeviceException ex)
         {
-            throw new DeviceException(DeviceError.VerifyFailed, ex.Message);
+            throw new DeviceException(DeviceError.VerifyFailed, ex.Error.ToString());
         }
-        return changes.IsAppliedTo(after) ? after : throw new DeviceException(DeviceError.VerifyFailed);
+        return changes.IsAppliedTo(after) ? Remember(after) : throw new DeviceException(DeviceError.VerifyFailed);
     }
 
     private Snapshot Remember(Snapshot snapshot)

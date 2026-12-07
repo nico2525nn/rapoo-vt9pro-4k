@@ -82,7 +82,7 @@ public sealed record Model(string Name, ushort ProductId, Link Link, Opcodes Opc
 
 public sealed record Battery(int Percent, bool Charging);
 
-public sealed record Firmware(string Mouse, string? Dongle);
+public sealed record Firmware(string? Mouse, string? Dongle);
 
 public sealed record DpiStage(int Index, int X, int Y);
 
@@ -196,7 +196,16 @@ public sealed record Snapshot(
     IReadOnlyList<ButtonMapping> Buttons);
 
 /// <summary>What a write should change; null fields are left alone.</summary>
-public sealed record Changes(int? PollingRateHz = null, DpiConfig? Dpi = null, SensorConfig? Sensor = null, IReadOnlyList<ButtonMapping>? Buttons = null)
+/// <summary>
+/// What a write should change; null fields are left alone. With <paramref name="SensorBasis"/> only the sensor
+/// fields that differ from it are sent, so values changed elsewhere since the page loaded are kept.
+/// </summary>
+public sealed record Changes(
+    int? PollingRateHz = null,
+    DpiConfig? Dpi = null,
+    SensorConfig? Sensor = null,
+    IReadOnlyList<ButtonMapping>? Buttons = null,
+    SensorConfig? SensorBasis = null)
 {
     public bool TouchesSettings => PollingRateHz is not null || Dpi is not null || Sensor is not null;
 
@@ -208,7 +217,6 @@ public sealed record Changes(int? PollingRateHz = null, DpiConfig? Dpi = null, S
             throw new DeviceException(DeviceError.Invalid, $"{hz} Hz > {model.MaxRateHz} Hz");
         }
         _ = Dpi?.Normalized();
-        _ = Sensor is { } sensor ? Protocol.ValidateSensor(sensor, ops) : default;
         if (Buttons is { } buttons)
         {
             Protocol.ValidateButtons(buttons);
@@ -218,7 +226,7 @@ public sealed record Changes(int? PollingRateHz = null, DpiConfig? Dpi = null, S
     public bool IsAppliedTo(Snapshot snapshot) =>
         (PollingRateHz is not { } hz || snapshot.PollingRateHz == hz) &&
         (Dpi is null || snapshot.Dpi == Dpi.Normalized()) &&
-        (Sensor is null || snapshot.Sensor == Sensor) &&
+        (Sensor is null || snapshot.Sensor == Protocol.Merge(snapshot.Sensor, Sensor, SensorBasis ?? Sensor)) &&
         (Buttons is null || Buttons.All(b => snapshot.Buttons.Any(a => a.Slot.Id == b.Slot.Id && a.Action == b.Action)));
 }
 
@@ -381,7 +389,8 @@ public static class Protocol
         }
         if (changes.Sensor is { } sensor)
         {
-            EncodeSensor(next, sensor, ops);
+            var current = DecodeSensor(next, ops);
+            EncodeSensor(next, Merge(current, sensor, changes.SensorBasis ?? current), current, ops);
         }
         return next;
     }
@@ -405,7 +414,8 @@ public static class Protocol
     private static void EncodeDpi(byte[] image, DpiConfig desired)
     {
         var current = DecodeDpi(image);
-        foreach (var stage in desired.Stages.Where(stage => stage != current.Stages[stage.Index - 1]))
+        // Active slots are always written: an unset slot (0xFFFF) decodes as 800 and must not stay unset once enabled.
+        foreach (var stage in desired.Stages.Where(stage => stage.Index <= desired.StageCount || stage != current.Stages[stage.Index - 1]))
         {
             BinaryPrimitives.WriteUInt16LittleEndian(image.AsSpan(DpiX + (stage.Index - 1) * 2), (ushort)stage.X);
             BinaryPrimitives.WriteUInt16LittleEndian(image.AsSpan(DpiY + (stage.Index - 1) * 2), (ushort)stage.Y);
@@ -445,28 +455,38 @@ public static class Protocol
         GlassMode: image[Sensor + 5] != 0,
         LedLowPower: image[Sensor + 6] != 0);
 
-    private static void EncodeSensor(byte[] image, SensorConfig d, Opcodes ops)
+    /// <summary><paramref name="onto"/> with every field that differs between <paramref name="desired"/> and <paramref name="basis"/>.</summary>
+    public static SensorConfig Merge(SensorConfig onto, SensorConfig desired, SensorConfig basis) => new(
+        desired.LiftOff != basis.LiftOff ? desired.LiftOff : onto.LiftOff,
+        desired.MotionSync != basis.MotionSync ? desired.MotionSync : onto.MotionSync,
+        desired.PressDebounce != basis.PressDebounce ? desired.PressDebounce : onto.PressDebounce,
+        desired.ReleaseDebounce != basis.ReleaseDebounce ? desired.ReleaseDebounce : onto.ReleaseDebounce,
+        desired.SleepMinutes != basis.SleepMinutes ? desired.SleepMinutes : onto.SleepMinutes,
+        desired.Ripple != basis.Ripple ? desired.Ripple : onto.Ripple,
+        desired.LinearCorrection != basis.LinearCorrection ? desired.LinearCorrection : onto.LinearCorrection,
+        desired.AngleDeg != basis.AngleDeg ? desired.AngleDeg : onto.AngleDeg,
+        desired.GlassMode != basis.GlassMode ? desired.GlassMode : onto.GlassMode,
+        desired.LedLowPower != basis.LedLowPower ? desired.LedLowPower : onto.LedLowPower);
+
+    /// <summary>Writes and range-checks only the fields that change, so an odd value already on the mouse never blocks an edit.</summary>
+    private static void EncodeSensor(byte[] image, SensorConfig d, SensorConfig c, Opcodes ops)
     {
-        var (press, release) = ValidateSensor(d, ops);
-        var c = DecodeSensor(image, ops);
-        void Put(int offset, bool changed, int value) => image[offset] = changed ? (byte)value : image[offset];
-        Put(LiftOff, d.LiftOff != c.LiftOff, d.LiftOff + 1);
-        Put(LiftOff + 1, d.MotionSync != c.MotionSync, Bit(d.MotionSync));
-        Put(Sensor, d.PressDebounce != c.PressDebounce, press);
-        Put(Sensor + 1, d.ReleaseDebounce != c.ReleaseDebounce, release);
-        Put(Sensor + 2, d.SleepMinutes != c.SleepMinutes, d.SleepMinutes);
-        Put(Sensor + 3, (d.Ripple, d.LinearCorrection) != (c.Ripple, c.LinearCorrection), (1 - Bit(d.Ripple)) | (2 - 2 * Bit(d.LinearCorrection)));
-        Put(Sensor + 4, d.AngleDeg != c.AngleDeg, (sbyte)d.AngleDeg);
-        Put(Sensor + 5, d.GlassMode != c.GlassMode, Bit(d.GlassMode));
-        Put(Sensor + 6, d.LedLowPower != c.LedLowPower, Bit(d.LedLowPower));
+        void Put(int offset, bool changed, Func<int> value) => image[offset] = changed ? (byte)value() : image[offset];
+        Put(LiftOff, d.LiftOff != c.LiftOff, () => Checked(d.LiftOff, 0, 10) + 1);
+        Put(LiftOff + 1, d.MotionSync != c.MotionSync, () => Bit(d.MotionSync));
+        Put(Sensor, d.PressDebounce != c.PressDebounce, () => EncodeDebounce(d.PressDebounce, ops));
+        Put(Sensor + 1, d.ReleaseDebounce != c.ReleaseDebounce, () => EncodeDebounce(d.ReleaseDebounce, ops));
+        Put(Sensor + 2, d.SleepMinutes != c.SleepMinutes, () => Checked(d.SleepMinutes, 2, 120));
+        Put(Sensor + 3, (d.Ripple, d.LinearCorrection) != (c.Ripple, c.LinearCorrection), () => (1 - Bit(d.Ripple)) | (2 - 2 * Bit(d.LinearCorrection)));
+        Put(Sensor + 4, d.AngleDeg != c.AngleDeg, () => (sbyte)Checked(d.AngleDeg, -30, 30));
+        Put(Sensor + 5, d.GlassMode != c.GlassMode, () => Bit(d.GlassMode));
+        Put(Sensor + 6, d.LedLowPower != c.LedLowPower, () => Bit(d.LedLowPower));
     }
 
-    private static int Bit(bool value) => value ? 1 : 0;
+    private static int Checked(int value, int min, int max) =>
+        value >= min && value <= max ? value : throw new DeviceException(DeviceError.Invalid, $"{value} not in {min}..{max}");
 
-    public static (byte Press, byte Release) ValidateSensor(SensorConfig sensor, Opcodes ops) =>
-        sensor is { LiftOff: >= 0 and <= 10, SleepMinutes: >= 2 and <= 120, AngleDeg: >= -30 and <= 30 }
-            ? (EncodeDebounce(sensor.PressDebounce, ops), EncodeDebounce(sensor.ReleaseDebounce, ops))
-            : throw new DeviceException(DeviceError.Invalid, sensor.ToString());
+    private static int Bit(bool value) => value ? 1 : 0;
 
     public static IReadOnlyList<ButtonMapping> DecodeButtons(ReadOnlySpan<byte> table)
     {

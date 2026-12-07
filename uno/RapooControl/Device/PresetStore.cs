@@ -20,9 +20,10 @@ public sealed record Preset(
 
     public sealed record DpiJson(int CurrentStage, int StageCount, IReadOnlyList<StageJson> Stages, IReadOnlyList<StageJson>? AllStages);
 
+    /// <summary>Every field is optional: a missing one keeps the mouse's current value.</summary>
     public sealed record SensorJson(
-        int LiftOffLevel, bool MotionSync, int PressDebounceStep, int ReleaseDebounceStep, int SleepMinutes,
-        bool RippleControl, bool LinearCorrection, int SensorAngleDeg, bool GlassMode, int LedLowPowerMode);
+        int? LiftOffLevel, bool? MotionSync, int? PressDebounceStep, int? ReleaseDebounceStep, int? SleepMinutes,
+        bool? RippleControl, bool? LinearCorrection, int? SensorAngleDeg, bool? GlassMode, int? LedLowPowerMode);
 
     public sealed record SlotJson(int Id);
 
@@ -38,9 +39,12 @@ public sealed record Preset(
                 : current.Stages[i])
             .ToArray());
 
-    public SensorConfig ToSensor() => new(
-        Sensor.LiftOffLevel, Sensor.MotionSync, Sensor.PressDebounceStep, Sensor.ReleaseDebounceStep, Sensor.SleepMinutes,
-        Sensor.RippleControl, Sensor.LinearCorrection, Sensor.SensorAngleDeg, Sensor.GlassMode, Sensor.LedLowPowerMode != 0);
+    public SensorConfig ToSensor(SensorConfig current) => new(
+        Sensor.LiftOffLevel ?? current.LiftOff, Sensor.MotionSync ?? current.MotionSync,
+        Sensor.PressDebounceStep ?? current.PressDebounce, Sensor.ReleaseDebounceStep ?? current.ReleaseDebounce,
+        Sensor.SleepMinutes ?? current.SleepMinutes, Sensor.RippleControl ?? current.Ripple,
+        Sensor.LinearCorrection ?? current.LinearCorrection, Sensor.SensorAngleDeg ?? current.AngleDeg,
+        Sensor.GlassMode ?? current.GlassMode, Sensor.LedLowPowerMode is { } led ? led != 0 : current.LedLowPower);
 
     /// <summary>Null when the preset has no button table.</summary>
     public IReadOnlyList<ButtonMapping>? ToButtons() => Buttons is not { Count: > 0 } buttons ? null :

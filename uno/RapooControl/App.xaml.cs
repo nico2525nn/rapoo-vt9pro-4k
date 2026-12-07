@@ -30,10 +30,6 @@ public partial class App : Application
             DesktopPreferences.Current.UseSmokeDefaults();
         }
 
-        ViewModel = new MainViewModel(new DeviceService(
-            AppPaths.ConfigDirectory,
-            demo: Environment.GetEnvironmentVariable("RAPOO_DEMO") == "1"));
-
         _startHidden = ShouldStartHidden();
         try
         {
@@ -47,6 +43,11 @@ public partial class App : Application
             ShowStartupError(ex.Message);
             Environment.Exit(1);
         }
+
+        // Only the instance owner may open the mouse.
+        ViewModel = new MainViewModel(new DeviceService(
+            AppPaths.ConfigDirectory,
+            demo: Environment.GetEnvironmentVariable("RAPOO_DEMO") == "1"));
 
         AppDomain.CurrentDomain.ProcessExit += (_, _) => Shutdown();
     }
@@ -142,9 +143,12 @@ public partial class App : Application
     private void Shutdown()
     {
         SingleInstance.Current.BeginShutdown();
-        ViewModel.Device.Dispose();
+        var stopped = ViewModel.Device.Stop();
         DesktopIntegration.Current.Shutdown();
-        SingleInstance.Current.Dispose();
+        if (stopped)
+        {
+            SingleInstance.Current.Dispose(); // a device thread stuck in a HID call keeps the lock until exit
+        }
     }
 
     private static void ShowStartupError(string message)

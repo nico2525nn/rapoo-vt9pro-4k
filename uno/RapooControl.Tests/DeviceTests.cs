@@ -83,12 +83,39 @@ public sealed class ProtocolTests
 
         Assert.Multiple(() =>
         {
-            Assert.That(() => new Changes(Sensor: sensor with { SleepMinutes = 0 }).Validate(model, Opcodes.GenA),
+            Assert.That(() => Protocol.EncodeSettings(image, new Changes(Sensor: sensor with { SleepMinutes = 0 }), model, Opcodes.GenA),
                 Throws.TypeOf<DeviceException>().With.Property(nameof(DeviceException.Error)).EqualTo(DeviceError.Invalid));
-            Assert.That(() => new Changes(Sensor: sensor with { PressDebounce = 7 }).Validate(model, Opcodes.GenA), Throws.TypeOf<DeviceException>());
+            Assert.That(() => Protocol.EncodeSettings(image, new Changes(Sensor: sensor with { PressDebounce = 7 }), model, Opcodes.GenA), Throws.TypeOf<DeviceException>());
             Assert.That(() => new Changes(PollingRateHz: 4000).Validate(Model.All[0], Opcodes.GenA), Throws.TypeOf<DeviceException>(), "wired tops out at 1000 Hz");
             Assert.That(Protocol.EncodeDebounce(32, Opcodes.GenB), Is.EqualTo(34));
         });
+    }
+
+    [Test]
+    public void EnablingAStage_WritesItsValueEvenIfTheSlotWasUnset()
+    {
+        var image = Image(LiveLod, LiveSensor);
+        var (_, dpi, _) = Protocol.DecodeSettings(image, Opcodes.GenA);
+        var next = Protocol.EncodeSettings(image, new Changes(Dpi: dpi with { StageCount = 5 }), Model.All[1], Opcodes.GenA);
+        Assert.Multiple(() =>
+        {
+            Assert.That(BinaryPrimitives.ReadUInt16LittleEndian(next.AsSpan(0x08 + 8)), Is.EqualTo(800), "slot 5 was 0xFFFF");
+            Assert.That(BinaryPrimitives.ReadUInt16LittleEndian(next.AsSpan(0x48 + 8)), Is.EqualTo(800));
+            Assert.That(next[0x12..0x16], Is.All.EqualTo(0xFF), "slots 6 and 7 stay inactive and untouched");
+        });
+    }
+
+    [Test]
+    public void SensorBasis_SendsOnlyTheUsersEditsAndIgnoresOddValuesElsewhere()
+    {
+        var sensorBytes = (byte[])LiveSensor.Clone();
+        sensorBytes[2] = 0; // sleep 0: out of range, but not ours to fix
+        var image = Image(LiveLod, sensorBytes);
+        var (_, _, onMouse) = Protocol.DecodeSettings(image, Opcodes.GenA);
+        var pageLoaded = onMouse with { GlassMode = true }; // changed elsewhere after the page loaded... then reverted on the mouse
+        var next = Protocol.EncodeSettings(image, new Changes(Sensor: pageLoaded with { AngleDeg = 7 }, SensorBasis: pageLoaded), Model.All[1], Opcodes.GenA);
+        var written = Protocol.DecodeSettings(next, Opcodes.GenA).Sensor;
+        Assert.That(written, Is.EqualTo(onMouse with { AngleDeg = 7 }));
     }
 
     [Test]

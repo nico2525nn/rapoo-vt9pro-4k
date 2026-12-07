@@ -80,7 +80,7 @@ public sealed partial class SensorPage : Page, IConfigPageActions
         : Task.CompletedTask;
 
     public Task ApplyAsync() => CanApply && _saved is { } saved
-        ? Feedback.RunAsync(async () => Show(await ViewModel.Device.ApplyAsync(saved.Generation, new Changes(Sensor: Draft()))), PageFeedback.Applied)
+        ? Feedback.RunAsync(async () => Show(await ViewModel.Device.ApplyAsync(saved.Generation, new Changes(Sensor: Draft(), SensorBasis: saved.Sensor))), PageFeedback.Applied)
         : Task.CompletedTask;
 
     private void Show(Snapshot snapshot)

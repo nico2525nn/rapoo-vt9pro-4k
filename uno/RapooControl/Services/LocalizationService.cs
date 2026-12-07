@@ -28,6 +28,16 @@ public sealed class LocalizationService
 
     private static readonly Dictionary<string, string> English = new()
     {
+        ["別のアプリがマウスを使用中です。公式ソフトなどを終了してから再試行してください。"] = "Another program is using the mouse. Close it (for example the official software) and retry.",
+        ["同型のマウスが複数接続されています。1台だけ接続して再試行してください。"] = "Several identical mice are connected. Connect only one and retry.",
+        ["コマンドは送信されましたが、結果を確認できませんでした。設定を再読み込みしてください。"] = "The command was sent but its result could not be confirmed. Reload the settings.",
+        ["設定の一部だけが書き込まれました。設定を再読み込みしてください。"] = "Only part of the settings was written. Reload the settings.",
+        ["ファームウェア更新中です。"] = "A firmware update is running.",
+        ["設定の反映を確認できませんでした。設定を再読み込みしてください。"] = "The mouse did not confirm the change. Reload the settings.",
+        ["設定値が範囲外です。"] = "A setting is out of range.",
+        ["デバイス通信エラー"] = "Device communication error",
+        ["キー入力なし"] = "No key",
+        ["Rapoo VT9 Pro 4K (Rev B) (デモ)"] = "Rapoo VT9 Pro 4K (Rev B) (demo)",
         ["概要"] = "Overview",
         ["センサー"] = "Sensor",
         ["ボタン"] = "Buttons",

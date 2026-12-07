@@ -130,12 +130,13 @@ public sealed class SingleInstance : IDisposable
                     stream.ReadTimeout = stream.WriteTimeout = (int)ClientTimeout.TotalMilliseconds;
                     using var reader = new StreamReader(stream);
                     using var writer = new StreamWriter(stream) { AutoFlush = true };
-                    var request = await reader.ReadLineAsync().ConfigureAwait(false);
+                    using var timeout = new CancellationTokenSource(ClientTimeout);
+                    var request = await reader.ReadLineAsync(timeout.Token).ConfigureAwait(false);
                     await writer.WriteLineAsync(request == "ping" || (request == "show" && Show()) ? "ok" : "no").ConfigureAwait(false);
                 }
-                catch (IOException)
+                catch (Exception ex) when (ex is IOException or OperationCanceledException)
                 {
-                    // The duplicate gave up; it will retry.
+                    // The duplicate gave up or never spoke; it will retry.
                 }
             }
         }
